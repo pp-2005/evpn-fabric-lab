@@ -15,6 +15,7 @@ A second host dual2 (LACP across two leaves, new ESI id 2, sys-mac aa:aa:39:00:0
 | dual2 on VLAN20, leaf2 + leaf4 (different leaf pair) | both ESIs up | dual2 worked, but hosta1/hosta3/dual1 -> hosta2 (10.10.2.2) failed |
 | Same pair, dual2 df-preference mirrored per leaf (leaf1 100, leaf3 101) | DF roles split (leaf1 DF for ESI1, leaf3 DF for ESI2) | all TenantA cross-subnet pings failed, including single-homed hosta1 |
 | The above with Linux neigh_suppress off | ESIs and LACP still up | results flapped between runs: after 45 s TenantA passed / TenantB failed; after another 30 s dual1 and TenantB failed again (flags NPI/NX reappeared) |
+| Same pair VLAN10, remove leaf3's br10 SVI IP (centralized gateway on leaf1 only) | both ESIs and LACP up | hosta3 cannot reach gateway 10.10.1.1; hosta1 → hosta2 fails; dual1 and dual2 → hosta2 pass. Mixed result, not adopted |
 
 In every attempt OSPF adjacencies stayed Full, EVPN BGP sessions stayed Established, and both ESIs were reported `state up` with local + remote flags. Only the Linux forwarding path for routed subtraffic became inconsistent. Simple MD5 conflicts were ruled out: ESI ids, sys-macs, LACP system MACs, leaf bonds and host IPs were distinct.
 
