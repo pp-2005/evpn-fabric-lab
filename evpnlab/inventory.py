@@ -297,6 +297,10 @@ def validate_inventory(data: dict[str, Any]) -> list[str]:
             errors.append(f"{label}.esi.leaf_bond must be a valid interface name")
         if not isinstance(esi.get("df_pref"), int) or not (1 <= esi.get("df_pref", 0) <= 65535):
             errors.append(f"{label}.esi.df_pref must be 1..65535")
+        if not isinstance(esi.get("lacp_system_mac"), str) or not MAC_RE.fullmatch(esi.get("lacp_system_mac", "")):
+            errors.append(f"{label}.esi.lacp_system_mac must be aa:bb:cc:dd:ee:ff")
+        elif str(esi.get("lacp_system_mac", "")).lower() == str(esi.get("sys_mac", "")).lower():
+            errors.append(f"{label}.esi: lacp_system_mac must differ from sys_mac")
         attachments = dh.get("attachments")
         if not isinstance(attachments, list) or len(attachments) < 2:
             errors.append(f"{label}: at least two leaf attachments are required")

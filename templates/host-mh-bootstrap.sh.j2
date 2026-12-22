@@ -2,11 +2,16 @@
 set -eu
 
 # Dual-homed host: one Linux bond with a member link to each leaf.
-ip link add dev {{ host_bond }} type bond mode balance-rr
+ip link add dev {{ host_bond }} type bond
 {% for att in attachments %}
 ip link set dev {{ att.host_interface }} down
 {% endfor %}
 ip link set dev {{ host_bond }} down
+# BusyBox ip does not apply bond options; write them through sysfs.
+# mode 4 = IEEE 802.3ad dynamic link aggregation.
+echo 4 > /sys/class/net/{{ host_bond }}/bonding/mode
+echo fast > /sys/class/net/{{ host_bond }}/bonding/lacp_rate
+echo 100 > /sys/class/net/{{ host_bond }}/bonding/miimon
 {% for att in attachments %}
 ip link set dev {{ att.host_interface }} master {{ host_bond }}
 {% endfor %}
@@ -14,8 +19,6 @@ ip link set dev {{ att.host_interface }} master {{ host_bond }}
 ip link set dev {{ att.host_interface }} up
 {% endfor %}
 ip link set dev {{ host_bond }} up
-# BusyBox ip ignores the miimon argument, so set link monitoring through sysfs.
-echo 100 > /sys/class/net/{{ host_bond }}/bonding/miimon
 ip addr add {{ ipv4 }} dev {{ host_bond }}
 ip route del default 2>/dev/null || true
 ip route add default via {{ gateway }}

@@ -99,6 +99,7 @@ def _leaf_context(data: dict[str, Any], name: str) -> dict[str, Any]:
                     "vlan": dh["vlan"],
                     "esi_id": dh["esi"]["id"],
                     "sys_mac": dh["esi"]["sys_mac"],
+                    "lacp_system_mac": dh["esi"]["lacp_system_mac"],
                     "df_pref": dh["esi"]["df_pref"],
                 }
             )

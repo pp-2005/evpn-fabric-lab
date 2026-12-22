@@ -4,15 +4,15 @@
 
 Take the OSPF/eBGP knowledge from NetOps Lab into data-center networking: a multi-tenant spine–leaf fabric where endpoint subnets live in VXLAN and EVPN carries MAC/IP and prefix reachability.
 
-## Milestone 4 (live-verified)
+## Milestone 5 (live-verified)
 
 - **2 spines:** spine1 (router-id 172.29.1.1), spine2 (172.29.1.2)
 - **4 leaves:** leaf1 (172.29.1.3, VTEP 172.30.1.3), leaf2 (172.29.1.4, VTEP 172.30.1.4), leaf3 (172.29.1.5, VTEP 172.30.1.5), leaf4 (172.29.1.6, VTEP 172.30.1.6)
 - **8 single-homed hosts:** two per leaf (one per tenant) plus **1 dual-homed host** `dual1` (TenantA VLAN 10, 10.10.1.4)
 - **2 tenants:** TenantA (VRF table 100, L3 VNI 1000); TenantB (VRF table 200, L3 VNI 2000)
 - **Shared anycast gateways:** each VLAN/subnet exists on two leaves with the same SVI IP and MAC
-- **EVPN all-active multihoming:** dual1 is bonded across leaf1 and leaf3; those leaves share one Ethernet Segment (ESI)
-- **Spine isolation tested:** all four uplinks on spine1 are shut; leaves retain spine2 and all 32 tenant pings remain reachable, with 12.40 s measured to adjacency + ping recovery
+- **EVPN all-active multihoming:** dual1 is bonded across leaf1 and leaf3 with **802.3ad LACP**; those leaves share one LACP LAG and one Ethernet Segment (ESI)
+- **Spine isolation tested:** all four uplinks on spine1 are shut; leaves retain spine2 and all 32 tenant pings remain reachable, with 12.53 s measured to adjacency + ping recovery
 
 ## Underlay address plan (all links /31)
 
@@ -51,9 +51,9 @@ L2 VNI route targets are `65000:<vni>`. Each leaf has both tenant VRFs and both 
 - **Anycast gateway:** for each VLAN pair, both leaves configure the same SVI IP and MAC on the bridge. Each host uses that gateway. The same VNI and same subnet are advertised by two leaves; the live test checks IP/MAC equality and that both leaves answer gateway pings.
 - **EVPN multihoming:** see the next section.
 
-## EVPN multihoming (Milestone 3)
+## EVPN multihoming with 802.3ad LACP (Milestone 5)
 
-`dual1` has one Linux bond `bond0` (mode `balance-rr`, miimon 100) with two member links:
+`dual1` has one Linux bond `bond0` (**IEEE 802.3ad LACP**, miimon 100, `lacp_rate fast`, `xmit_hash_policy layer3+4`) with two member links:
 
 - `dual1:eth1` ↔ `leaf1:eth5`
 - `dual1:eth2` ↔ `leaf3:eth5`
@@ -70,7 +70,7 @@ exit
 
 This produces the ESI `03:aa:aa:39:00:00:01:00:00:01`. Both spine-facing leaf interfaces carry `evpn mh uplink`. The live test reads `show evpn es json` on both leaves and asserts the ESI is present with state `up` and both `local` and `remote` flags; leaf3 is the non-DF for BUM traffic. `dual1` reports two up bond slaves and both transmit packets (active-active path usage).
 
-The bond is a **static `balance-rr` LAG**, not 802.3ad LACP. This milestone proves ESI advertisement, ESI up state, active-active forwarding and a single access-link failure; LACP negotiation remains future work.
+Both leaf bonds also share the LACP system ID `aa:aa:aa:aa:aa:01` (`/sys/class/net/mhbond1/bonding/ad_actor_system`), and both host slaves are in **Aggregator ID 1**. That identity is deliberately distinct from the ESI system MAC (`aa:aa:39:00:00:01`): when the same MAC was used for both roles, LACP came up but EVPN routed traffic failed (cross-subnet pings 100% loss). With the distinct shared LACP system MAC, all data-plane pings pass. The test asserts both the LACP aggregation and the ESI state.
 
 ## Linux data plane (per leaf)
 
@@ -81,7 +81,7 @@ Created by the generated bootstrap script around FRR startup:
 - For each local service: a bridge `brX` (also the SVI with gateway IP), a VXLAN device `vniX` with `nolearning` and local VTEP, host port attached to the bridge, VXLAN neighbour suppression enabled.
 - A per-tenant L3VNI VXLAN device `vni1000`/`vni2000` attached to a shim bridge `br1000`/`br2000` enslaved to the VRF.
 - Hosts get their tenant IP and default route via their local anycast SVI.
-- leaf1/leaf3 additionally create `mhbond1` (bond mode balance-rr, miimon 100), enslave `eth5`, and attach it as an access port to `br10`; the `dual1` bootstrap creates `bond0` with its two member links and the 10.10.1.4/24 address.
+- leaf1/leaf3 additionally create `mhbond1` (802.3ad, miimon 100, LACP active/fast), write the shared LACP system MAC to `ad_actor_system`, enslave `eth5`, and attach it as an access port to `br10`; the `dual1` bootstrap creates `bond0` through sysfs (mode 4 = 802.3ad, miimon 100, fast LACP) with its two member links and the 10.10.1.4/24 address.
 
 ## Example packet walks
 
@@ -95,12 +95,12 @@ Created by the generated bootstrap script around FRR startup:
 
 Three failures are tested:
 
-1. **Leaf uplink failure** — shut `leaf1:eth1` (uplink to spine1) with vtysh. OSPF removes the affected adjacencies; the remaining leaf1–spine2 paths carry traffic. The test waits for two representative tenant pings, records the time (0.66 s in this run, 0.25 s polling), verifies all 32 same-tenant pings during failure, then issues `no shutdown` and waits for ping, OSPF and ESI recovery.
-2. **Dual-homed access-link failure** — `ip link set dev eth5 down` on leaf1. The host bond's miimon removes eth1; traffic uses eth2 → leaf3. The test waits for four targets to respond (including hosta1 on leaf1 via the overlay), records the time (1.39 s in this run), then brings eth5 back up; both host bond slaves return and all 32 pings pass again.
+1. **Leaf uplink failure** — shut `leaf1:eth1` (uplink to spine1) with vtysh. OSPF removes the affected adjacencies; the remaining leaf1–spine2 paths carry traffic. The test waits for two representative tenant pings, records the time (0.60 s in this run, 0.25 s polling), verifies all 32 same-tenant pings during failure, then issues `no shutdown` and waits for ping, OSPF and ESI recovery.
+2. **Dual-homed access-link failure** — `ip link set dev eth5 down` on leaf1. The host bond's miimon removes eth1; traffic uses eth2 → leaf3. The test waits for four targets to respond (including hosta1 on leaf1 via the overlay), records the time (1.40 s in this run), then brings eth5 back up; both host bond slaves return and all 32 pings pass again.
 
-3. **Spine1 isolation** — all four uplinks on spine1 are shut with vtysh. All four leaves lose their spine1 OSPF adjacency and keep only the Full adjacency to spine2; all 32 tenant pings still pass. The test measures from after the last shutdown command returns until the leaves show only spine2 and all pings pass: **12.40 s** in this run. It then restores all four interfaces and waits until all 16 OSPF adjacencies, all 16 EVPN BGP sessions and all 32 pings are back.
+3. **Spine1 isolation** — all four uplinks on spine1 are shut with vtysh. All four leaves lose their spine1 OSPF adjacency and keep only the Full adjacency to spine2; all 32 tenant pings still pass. The test measures from after the last shutdown command returns until the leaves show only spine2 and all pings pass: **12.53 s** in this run. It then restores all four interfaces and waits until all 16 OSPF adjacencies, all 16 EVPN BGP sessions and all 32 pings are back.
 
-Scope limits (not yet implemented): no 802.3ad LACP integration (an LACP trial reached LACP up state but routed traffic broke, so the verified bond remains static balance-rr), no BFD, no external border/Internet edge, no traffic generator.
+Scope limits (not yet implemented): no BFD, no external border/Internet edge, no traffic generator; only one dual-homed host / one Ethernet Segment is covered.
 
 ## References
 

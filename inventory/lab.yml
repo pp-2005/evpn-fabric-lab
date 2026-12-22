@@ -209,6 +209,7 @@ dual_homed_hosts:
     esi:
       id: 1
       sys_mac: "aa:aa:39:00:00:01"
+      lacp_system_mac: "aa:aa:aa:aa:aa:01"
       df_pref: 101
       leaf_bond: mhbond1
     attachments:

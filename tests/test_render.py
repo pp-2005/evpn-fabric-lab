@@ -107,11 +107,14 @@ def test_evpn_multihoming_esi_is_configured_on_both_leaves(rendered):
 
 def test_leaf_and_dual_host_bootstraps_build_the_bond_data_plane(rendered):
     leaf = (rendered / "nodes" / "leaf1" / "bootstrap.sh").read_text()
-    assert "ip link add dev mhbond1 type bond mode balance-rr miimon 100" in leaf
+    assert "ip link add dev mhbond1 type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer3+4" in leaf
+    assert "echo aa:aa:aa:aa:aa:01 > /sys/class/net/mhbond1/bonding/ad_actor_system" in leaf
     assert "ip link set dev eth5 master mhbond1" in leaf
     assert "ip link set dev mhbond1 master br10" in leaf
     host = (rendered / "nodes" / "dual1" / "bootstrap.sh").read_text()
-    assert "ip link add dev bond0 type bond mode balance-rr" in host
+    assert "ip link add dev bond0 type bond\n" in host
+    assert "echo 4 > /sys/class/net/bond0/bonding/mode" in host
+    assert "echo fast > /sys/class/net/bond0/bonding/lacp_rate" in host
     assert "echo 100 > /sys/class/net/bond0/bonding/miimon" in host
     assert "ip link set dev eth1 master bond0" in host
     assert "ip link set dev eth2 master bond0" in host

@@ -205,12 +205,32 @@ def test_evpn_multihoming_esi_is_active_on_leaf_pair():
         assert entry["esi"] == "03:aa:aa:39:00:00:01:00:00:01"
 
 
-def test_dual_homed_host_bond_is_active_on_both_links():
+def test_dual_homed_host_bond_is_an_aggregated_lacp_lag():
     proc = _exec("dual1", "cat", "/proc/net/bonding/bond0").stdout
-    assert "Bonding Mode: load balancing (round-robin)" in proc
+    assert "Bonding Mode: IEEE 802.3ad Dynamic link aggregation" in proc
+    assert "LACP active: on" in proc
+    assert "LACP rate: fast" in proc
     assert "MII Polling Interval (ms): 100" in proc
-    assert "Slave Interface: eth1" in proc
-    assert "Slave Interface: eth2" in proc
+    blocks = proc.split("Slave Interface: ")[1:]
+    assert len(blocks) == 2, proc
+    assert [block.splitlines()[0] for block in blocks] == ["eth1", "eth2"]
+    assert all("MII Status: up" in block for block in blocks)
+    aggregator_ids = []
+    for block in blocks:
+        match = re.search(r"Aggregator ID: (\d+)", block)
+        assert match, block
+        aggregator_ids.append(match.group(1))
+    assert len(set(aggregator_ids)) == 1, "host slaves are not sharing one LACP aggregator"
+
+    # Both leaves share the same LACP system identity (but not the ESI system MAC).
+    for leaf in ("leaf1", "leaf3"):
+        sys_id = _exec(leaf, "cat", "/sys/class/net/mhbond1/bonding/ad_actor_system").stdout.strip()
+        assert sys_id == "aa:aa:aa:aa:aa:01"
+        leaf_proc = _exec(leaf, "cat", "/proc/net/bonding/mhbond1").stdout
+        assert "Bonding Mode: IEEE 802.3ad Dynamic link aggregation" in leaf_proc
+        assert "LACP active: on" in leaf_proc
+        assert "Aggregator ID:" in leaf_proc
+
     for iface in ("eth1", "eth2"):
         tx = int(_exec("dual1", "cat", f"/sys/class/net/{iface}/statistics/tx_packets").stdout.strip())
         assert tx > 0, f"{iface} has not transmitted any packets (not active-active)"
@@ -235,11 +255,21 @@ def test_dual_homed_host_survives_one_access_link_failure(record_property):
         _exec("leaf1", "ip", "link", "set", "dev", "eth5", "up")
 
     _wait_until(reachable, "dual-homed host after restoring leaf1:eth5", timeout=60)
-    _wait_until(lambda: "MII Polling Interval (ms): 100" in _exec("dual1", "cat", "/proc/net/bonding/bond0").stdout, "bond state after restore", timeout=30)
+    def bond_restored() -> bool:
+        proc = _exec("dual1", "cat", "/proc/net/bonding/bond0").stdout
+        blocks = proc.split("Slave Interface: ")[1:]
+        if len(blocks) != 2 or "MII Polling Interval (ms): 100" not in proc:
+            return False
+        if not all("MII Status: up" in block for block in blocks):
+            return False
+        ids = [re.search(r"Aggregator ID: (\d+)", block).group(1) for block in blocks if re.search(r"Aggregator ID: (\d+)", block)]
+        return len(ids) == 2 and len(set(ids)) == 1
+
+    _wait_until(bond_restored, "both LACP bond members restored and aggregated", timeout=60)
 
 
 def test_all_same_tenant_hosts_reach_each_other():
-    _wait_until(_all_tenant_pings_ok, "all 24 directed same-tenant pings across four leaves", timeout=150)
+    _wait_until(_all_tenant_pings_ok, "all 32 directed same-tenant pings across four leaves", timeout=150)
     assert len(TENANT_PINGS) == 32
 
 

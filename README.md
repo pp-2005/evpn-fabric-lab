@@ -2,7 +2,7 @@
 
 **An intent-driven, multi-tenant EVPN/VXLAN spine–leaf fabric on Containerlab + FRRouting.**
 
-Milestone 4 is live-verified: **2 spines, 4 leaves, 9 hosts (8 single-homed + 1 dual-homed), 2 isolated tenants**, shared anycast gateways, EVPN all-active multihoming (ESI), OSPF underlay, iBGP EVPN overlay (spines as route reflectors), VXLAN data plane, symmetric IRB, and spine-failure recovery.
+Milestone 5 is live-verified: **2 spines, 4 leaves, 9 hosts (8 single-homed + 1 dual-homed), 2 isolated tenants**, shared anycast gateways, EVPN all-active multihoming (ESI) with **802.3ad LACP**, OSPF underlay, iBGP EVPN overlay (spines as route reflectors), VXLAN data plane, symmetric IRB, and spine-failure recovery.
 
 ## Topology
 
@@ -48,31 +48,32 @@ Each tenant subnet is present on **two leaves** with the same gateway IP and MAC
 - Leaf uplink failure and full spine1 isolation: both tested; spine2 carries traffic while spine1 is isolated.
 - EVPN multihoming: dual1 is bond0 over leaf1:eth5 + leaf3:eth5; both leaves use the same ESI values and `evpn mh uplink` on their spine links.
 
-### EVPN multihoming (Milestone 3)
+### EVPN multihoming with 802.3ad LACP (Milestone 5)
 
-- `dual1` has Linux `bond0` (mode `balance-rr`, miimon 100) with `eth1 → leaf1:eth5` and `eth2 → leaf3:eth5`.
-- `leaf1` and `leaf3` each create `mhbond1` and attach it to `br10`. Both use `es-id 1`, `es-sys-mac aa:aa:39:00:00:01` and `es-df-pref 101` — the same ESI: `03:aa:aa:39:00:00:01:00:00:01`.
-- ESI state is `up` on both leaves (local + remote); the live test confirms this with `show evpn es json`.
-- Both host bond slaves transmit traffic (active-active). Failure of `leaf1:eth5` leaves dual1 reachable through leaf3; after `ip link set eth5 up` both slaves are up again.
-- The bond is a static Linux balance-rr LAG, not 802.3ad LACP negotiation; this milestone proves ESI/all-active forwarding, not LACP. An 802.3ad LACP trial reached LACP up state with both links in one aggregator, but cross-subnet and routed traffic failed; the repo reverted to the verified balance-rr mode.
+- `dual1` has Linux `bond0` (**IEEE 802.3ad LACP**, miimon 100, fast LACPDUs) with `eth1 → leaf1:eth5` and `eth2 → leaf3:eth5`. Both host slaves are up in **Aggregator ID 1** (one LAG).
+- `leaf1` and `leaf3` each create `mhbond1` (802.3ad) and attach it to `br10`, sharing **LACP system MAC `aa:aa:aa:aa:aa:01`** and the same ESI values (`es-id 1`, `es-sys-mac aa:aa:39:00:00:01`, `es-df-pref 101` → ESI `03:aa:aa:39:00:00:01:00:00:01`).
+- ESI state is `up` on both leaves (local + remote); the live test confirms this with `show evpn es json`, `/proc/net/bonding` and `/sys/class/net/.../ad_actor_system`.
+- Both host bond slaves transmit traffic (active-active). Failure of `leaf1:eth5` leaves dual1 reachable through leaf3; after `ip link set eth5 up` both slaves are up and aggregated again.
+- The LACP system MAC is deliberately **distinct from the ESI system MAC**. Using `aa:aa:39:00:00:01` for both roles produced an up LACP aggregator but broke routed traffic; a distinct shared LACP system MAC fixed it.
 
 ## Live-verified results (2026-12-22)
 
 | Evidence | Result |
 |---|---|
-| Unit tests | **19 passed** |
-| Live tests | **11 passed**, 154.43 s run |
+| Unit tests | **20 passed** |
+| Live tests | **11 passed**, 153.08 s run |
 | OSPF adjacencies Full | **16 / 16** directed (spines 4 each, leaves 2 each) |
 | EVPN BGP sessions Established | **16 / 16** (spines 4 each, leaves 2 each) |
 | EVPN VNI mapping | expected 4 VNIs per leaf: two L2 + two L3 |
 | Anycast gateway IP + MAC shared | 4 gateways across paired leaves; both leaves answer their local host's gateway ping |
 | EVPN multihoming ESI | one ESI, state `up` (local + remote) on leaf1 + leaf3; `mhbond1` access port |
-| Dual1 bond | `bond0` round-robin/miimon 100; both eth1 and eth2 MII up and transmitting |
+| LACP aggregation | 802.3ad active on host and leaf bonds; host eth1 + eth2 are in the same Aggregator ID 1; shared LACP system MAC aa:aa:aa:aa:aa:01 |
+| Dual1 bond | both eth1 and eth2 MII up and transmitting |
 | Same-tenant directed pings | **32 / 32** (TenantA 20, TenantB 12) |
 | Tenant isolation | 5 cross-tenant probes blocked |
-| Dual-homed link failure | **1.39 s** observed when leaf1:eth5 is shut; dual1 stays reachable via leaf3 |
-| Leaf1 uplink failure | **0.66 s** observed failover to the remaining spine |
-| Spine1 isolation | **12.40 s** recovery; all 4 spine1 uplinks shut, leaves keep only spine2 adjacency, all 32 pings pass through spine2 |
+| Dual-homed link failure | **1.40 s** observed when leaf1:eth5 is shut; dual1 stays reachable via leaf3 |
+| Leaf1 uplink failure | **0.60 s** observed failover to the remaining spine |
+| Spine1 isolation | **12.53 s** recovery; all 4 spine1 uplinks shut, leaves keep only spine2 adjacency, all 32 pings pass through spine2 |
 | Restore | 32 pings pass, all 16 OSPF adjacencies and all 16 EVPN sessions restored, both dual1 bond slaves up |
 
 Environment: WSL2 Ubuntu, Docker Engine 27.5.1, Containerlab 0.83.0, FRRouting 10.7.1.
@@ -93,7 +94,7 @@ make test-live
 On a fresh deploy, wait for OSPF to come up (a few seconds). The live tests wait automatically.
 
 ```bash
-make test        # 19 unit tests, no Docker needed
+make test        # 20 unit tests, no Docker needed
 make down        # stop and remove the lab
 ```
 
@@ -128,7 +129,7 @@ templates/evpn-fabric.clab.yml.j2 Containerlab topology
 evpnlab/inventory.py              validation and error messages
 evpnlab/render.py                 deterministic renderer
 evpnlab/cli.py                    render / preflight / deploy / destroy
-tests/                            19 unit tests + 11 live tests
+tests/                            20 unit tests + 11 live tests
 docs/design.md                    architecture, address plan, VLAN/VNI table, packet walk
 docs/verification.md              actual measured run
 ```
@@ -139,14 +140,14 @@ docs/verification.md              actual measured run
 - **Validation before rendering:** reciprocal underlay links, /31 addressing, unique router IDs/VTEPs, and an anycast-VNI consistency rule (same tenant, VLAN, bridge, SVI and MAC on every leaf sharing that VNI).
 - **Repeatable Linux data plane:** bootstrap creates Linux VRFs, bridges, SVIs, VXLAN devices, and suppresses ARP flooding on VXLAN ports.
 - **Testable failure behavior:** shut leaf1's uplink to spine1 or the dual-homed host's link to leaf1; traffic keeps working through the surviving path, then the test restores the link and waits for full recovery.
-- **EVPN multihoming:** leaf1 + leaf3 advertise a shared Ethernet Segment and access bond for dual1; active-active forwarding and single-link failure are tested live.
+- **EVPN multihoming:** leaf1 + leaf3 advertise a shared Ethernet Segment and access bond for dual1; 802.3ad LACP aggregation, active-active forwarding and single-link failure are tested live.
 - **No vendor image/licence needed:** plain FRRouting containers and Alpine hosts.
 
 ## Next milestones
 
-1. Make 802.3ad LACP work end-to-end — a trial brought LACP up but broke EVPN routed traffic, so the verified mode stays balance-rr.
-2. Diagram export, before/after failure screenshots, short demo video.
-3. GitHub push (not done yet) and repository topics.
+1. Diagram export, before/after failure screenshots, short demo video.
+2. GitHub push (not done yet) and repository topics.
+3. Optional next engineering step: a second Ethernet Segment, dual-homed TenantB host, BFD or an external border.
 
 ## Related work
 

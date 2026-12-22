@@ -31,7 +31,9 @@ ip link set dev {{ service.bridge }} master {{ service.tenant }}
 # EVPN all-active multihoming access bond. Both leaves of the ESI use the
 # same ESI values; the Linux bond is the access-side port on each leaf.
 {% for mh in mh_segments %}
-ip link add dev {{ mh.bond }} type bond mode balance-rr miimon 100
+ip link add dev {{ mh.bond }} type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer3+4
+# Shared LACP system identity, deliberately distinct from the EVPN ESI system MAC.
+echo {{ mh.lacp_system_mac }} > /sys/class/net/{{ mh.bond }}/bonding/ad_actor_system
 ip link set dev {{ mh.port }} down
 ip link set dev {{ mh.bond }} down
 ip link set dev {{ mh.port }} master {{ mh.bond }}

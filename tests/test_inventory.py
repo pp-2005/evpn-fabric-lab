@@ -53,3 +53,10 @@ def test_non_reciprocal_underlay_peer_is_rejected(inventory):
     broken["spines"]["spine1"]["interfaces"]["eth1"]["peer"] = "leaf2"
     errors = validate_inventory(broken)
     assert any("not reciprocal" in e or "not found" in e for e in errors)
+
+
+def test_lacp_system_mac_must_differ_from_esi_sys_mac(inventory):
+    broken = copy.deepcopy(inventory)
+    esi = broken["dual_homed_hosts"]["dual1"]["esi"]
+    esi["lacp_system_mac"] = esi["sys_mac"]
+    assert any("lacp_system_mac must differ from sys_mac" in e for e in validate_inventory(broken))
