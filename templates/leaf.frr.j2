@@ -20,12 +20,21 @@ interface {{ iface.name }}
  description {{ iface.description }}
  ip address {{ iface.address }}
  ip ospf network point-to-point
+ evpn mh uplink
 exit
 !
 {% endfor %}
 {% for port in host_ports %}
 interface {{ port.name }}
  description to {{ port.host }} ({{ port.tenant }} VLAN {{ port.vlan }})
+exit
+!
+{% endfor %}
+{% for mh in mh_segments %}
+interface {{ mh.bond }}
+ evpn mh es-df-pref {{ mh.df_pref }}
+ evpn mh es-id {{ mh.esi_id }}
+ evpn mh es-sys-mac {{ mh.sys_mac }}
 exit
 !
 {% endfor %}

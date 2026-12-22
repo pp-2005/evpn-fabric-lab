@@ -1,4 +1,4 @@
-# Live verification record — Milestone 2
+# Live verification record — Milestone 3
 
 Measured on 2026-12-22 (Asia/Bangkok).
 
@@ -17,18 +17,21 @@ Measured on 2026-12-22 (Asia/Bangkok).
 
 | Evidence | Result |
 |---|---|
-| `python -m pytest -q -m "not live"` | **15 passed** |
-| `RUN_LIVE=1 python -m pytest -q -m live -s` | **7 passed**, 68.35 s |
+| `python -m pytest -q -m "not live"` | **19 passed** |
+| `RUN_LIVE=1 python -m pytest -q -m live -s` | **10 passed**, 93.45 s |
 | OSPF adjacencies Full | **16 / 16** directed (spine1/2: 4 each; leaf1–4: 2 each) |
 | EVPN BGP sessions Established | **16 / 16** (spine1/2: 4 each; leaf1–4: 2 each) |
 | EVPN VNI types | leaf1/leaf3: L2 10,30 + L3 1000,2000; leaf2/leaf4: L2 20,40 + L3 1000,2000 |
 | Shared anycast gateway IP + MAC | 4 gateways: same IP/MAC on leaf1+leaf3 (VLAN 10/30), leaf2+leaf4 (VLAN 20/40); every host reaches its gateway |
-| Same-tenant directed pings | **24 / 24** (all host pairs in TenantA and TenantB; includes same-VLAN and different-VLAN across leaves) |
-| Tenant isolation | 4 cross-tenant probes blocked |
-| Leaf1 uplink failure | **0.78 s** observed failover to spine2, with all tenant pings still passing |
-| After `no shutdown` | all tenant pings pass and all 16 OSPF adjacencies are Full again |
+| EVPN multihoming | one ESI `03:aa:aa:39:00:00:01:00:00:01`, state `up` with local+remote flags on leaf1 + leaf3 |
+| Dual-homed host bond | bond0 balance-rr/miimon 100; both eth1 + eth2 up and transmitting |
+| Same-tenant directed pings | **32 / 32** (TenantA 20, TenantB 12; includes dual1 to all TenantA peers) |
+| Tenant isolation | 5 cross-tenant probes blocked (includes dual1) |
+| Dual-homed access-link failure | **1.51 s** observed when leaf1:eth5 is shut; dual1 still reaches gateway, hosta1, hosta3, hosta2 |
+| Leaf1 uplink failure | **0.69 s** observed failover to spine2, with all tenant pings still passing |
+| After restore | 32 pings pass, 16 OSPF adjacencies Full, both dual1 bond slaves up again |
 
-The failover time is the live test's measurement from immediately after `shutdown` returned until the two representative tenant pings succeeded. The polling interval is 0.25 s, so this number includes test-check overhead and is not a pure protocol convergence timer.
+The failure times are live-test measurements: dual-homed failover from after leaf1:eth5 is set down until dual1 reaches four representative targets; leaf-uplink failover from after `shutdown` returns until two representative tenant pings succeed. Polling is every 0.25 s, so the numbers include test-check overhead and are not pure protocol convergence timers.
 
 ## Commands
 
@@ -48,7 +51,7 @@ leaf1# show ip ospf neighbor
 172.29.1.2  ... Full/-  ... eth2:172.16.1.9
 ```
 
-After restoring eth1, both 172.29.1.1 and 172.29.1.2 are Full again. Leaf1 still has OSPF adjacency via spine2 and all tenant pings succeed during the failure. Gateway IP/MAC pairs were asserted with `ip -o -4 addr` and `ip -o link` on both leaves sharing each subnet.
+After restoring eth1, both 172.29.1.1 and 172.29.1.2 are Full again. Leaf1 still has OSPF adjacency via spine2 and all tenant pings succeed during the failure. Gateway IP/MAC pairs were asserted with `ip -o -4 addr` and `ip -o link` on both leaves sharing each subnet. For the multihomed test, `/proc/net/bonding/bond0` showed both eth1 and eth2 MII up after restore, and both TX counters were non-zero before failure.
 
 ## Still to capture
 

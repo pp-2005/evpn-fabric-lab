@@ -83,6 +83,33 @@ def _leaf_context(data: dict[str, Any], name: str) -> dict[str, Any]:
         for hname, h in hosts.items()
         if h["leaf"] == name
     ]
+    mh_segments = []
+    for hname, dh in (data.get("dual_homed_hosts") or {}).items():
+        for att in dh["attachments"]:
+            if att["leaf"] != name:
+                continue
+            service = next(s for s in services if s["vni"] == dh["vni"])
+            mh_segments.append(
+                {
+                    "host": hname,
+                    "port": att["leaf_interface"],
+                    "bond": dh["esi"]["leaf_bond"],
+                    "bridge": service["bridge"],
+                    "tenant": dh["tenant"],
+                    "vlan": dh["vlan"],
+                    "esi_id": dh["esi"]["id"],
+                    "sys_mac": dh["esi"]["sys_mac"],
+                    "df_pref": dh["esi"]["df_pref"],
+                }
+            )
+            host_ports.append(
+                {
+                    "name": att["leaf_interface"],
+                    "host": hname,
+                    "tenant": dh["tenant"],
+                    "vlan": dh["vlan"],
+                }
+            )
     return {
         "hostname": name,
         "asn": asn,
@@ -105,6 +132,7 @@ def _leaf_context(data: dict[str, Any], name: str) -> dict[str, Any]:
         "services": services,
         "tenants": tenants,
         "host_ports": host_ports,
+        "mh_segments": mh_segments,
     }
 
 
@@ -137,6 +165,16 @@ def _topology_nodes(data: dict[str, Any]) -> list[dict[str, Any]]:
                 "exec": ["sh /config/bootstrap.sh"],
             }
         )
+    for name in data.get("dual_homed_hosts") or {}:
+        prefix = f"nodes/{name}"
+        nodes.append(
+            {
+                "name": name,
+                "image": lab["host_image"],
+                "binds": [f"{prefix}/bootstrap.sh:/config/bootstrap.sh"],
+                "exec": ["sh /config/bootstrap.sh"],
+            }
+        )
     return nodes
 
 
@@ -147,6 +185,9 @@ def _topology_links(data: dict[str, Any]) -> list[list[str]]:
             links.append([f"{lname}:{iname}", f"{iface['peer']}:{iface['peer_interface']}"])
     for hname, host in data["hosts"].items():
         links.append([f"{hname}:{host['interface']}", f"{host['leaf']}:{host['leaf_interface']}"])
+    for hname, dh in (data.get("dual_homed_hosts") or {}).items():
+        for att in dh["attachments"]:
+            links.append([f"{hname}:{att['host_interface']}", f"{att['leaf']}:{att['leaf_interface']}"])
     return links
 
 
@@ -178,6 +219,12 @@ def render_all(data: dict[str, Any], output_dir: Path | str = DEFAULT_OUTPUT) ->
         node_dir = nodes_dir / name
         node_dir.mkdir(parents=True, exist_ok=True)
         script = env.get_template("host-bootstrap.sh.j2").render(**host)
+        (node_dir / "bootstrap.sh").write_text(script, encoding="utf-8", newline="\n")
+        count += 1
+    for name, dh in (data.get("dual_homed_hosts") or {}).items():
+        node_dir = nodes_dir / name
+        node_dir.mkdir(parents=True, exist_ok=True)
+        script = env.get_template("host-mh-bootstrap.sh.j2").render(name=name, **dh)
         (node_dir / "bootstrap.sh").write_text(script, encoding="utf-8", newline="\n")
         count += 1
 

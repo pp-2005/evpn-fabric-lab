@@ -28,6 +28,18 @@ ip link set dev {{ service.bridge }} address {{ service.mac }}
 ip link set dev {{ service.bridge }} master {{ service.tenant }}
 {% endfor %}
 
+# EVPN all-active multihoming access bond. Both leaves of the ESI use the
+# same ESI values; the Linux bond is the access-side port on each leaf.
+{% for mh in mh_segments %}
+ip link add dev {{ mh.bond }} type bond mode balance-rr miimon 100
+ip link set dev {{ mh.port }} down
+ip link set dev {{ mh.bond }} down
+ip link set dev {{ mh.port }} master {{ mh.bond }}
+ip link set dev {{ mh.port }} up
+ip link set dev {{ mh.bond }} up
+ip link set dev {{ mh.bond }} master {{ mh.bridge }}
+{% endfor %}
+
 # One L3VNI per tenant. The shim bridge is required by Linux and binds the
 # VXLAN device to the tenant VRF; FRR derives symmetric IRB from this binding.
 {% for tenant in tenants %}

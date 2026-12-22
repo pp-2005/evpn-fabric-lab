@@ -1,5 +1,5 @@
 # Source of truth for the EVPN/VXLAN fabric.
-# Milestone 2: 2 spines + 4 leaves, 2 tenants, shared anycast gateways.
+# Milestone 3: 2 spines + 4 leaves, 9 hosts (incl. 1 dual-homed), 2 tenants.
 # Edit this file, then run: python -m evpnlab render
 lab:
   name: evpn-fabric-lab
@@ -195,3 +195,22 @@ hosts:
     vlan: 40
     ipv4: 10.20.2.3/24
     gateway: 10.20.2.1
+
+# Milestone 3: an EVPN all-active multihomed host.
+# Both access links are members of the same Ethernet Segment (same ESI on leaf1 + leaf3).
+dual_homed_hosts:
+  dual1:
+    tenant: TenantA
+    vlan: 10
+    vni: 10
+    ipv4: 10.10.1.4/24
+    gateway: 10.10.1.1
+    host_bond: bond0
+    esi:
+      id: 1
+      sys_mac: "aa:aa:39:00:00:01"
+      df_pref: 101
+      leaf_bond: mhbond1
+    attachments:
+      - {leaf: leaf1, leaf_interface: eth5, host_interface: eth1}
+      - {leaf: leaf3, leaf_interface: eth5, host_interface: eth2}

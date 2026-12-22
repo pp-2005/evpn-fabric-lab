@@ -13,8 +13,9 @@ def test_topology_has_expected_nodes_and_links(rendered):
     assert set(nodes) == {
         "spine1", "spine2", "leaf1", "leaf2", "leaf3", "leaf4",
         "hosta1", "hosta2", "hosta3", "hosta4", "hostb1", "hostb2", "hostb3", "hostb4",
+        "dual1",
     }
-    assert len(topology["topology"]["links"]) == 16
+    assert len(topology["topology"]["links"]) == 18
     assert all(node["kind"] == "linux" for node in nodes.values())
 
 
@@ -90,3 +91,44 @@ def test_anycast_gateway_service_is_shared_by_paired_leaves(inventory):
             assert other["tenant"] == first["tenant"]
             assert other["ipv4"] == first["ipv4"]
             assert other["mac"] == first["mac"]
+
+
+
+def test_evpn_multihoming_esi_is_configured_on_both_leaves(rendered):
+    for leaf in ("leaf1", "leaf3"):
+        conf = (rendered / "nodes" / leaf / "frr.conf").read_text()
+        assert "interface mhbond1" in conf
+        assert "evpn mh es-df-pref 101" in conf
+        assert "evpn mh es-id 1" in conf
+        assert "evpn mh es-sys-mac aa:aa:39:00:00:01" in conf
+        assert "evpn mh uplink" in conf
+    assert "evpn mh es-id" not in (rendered / "nodes" / "leaf2" / "frr.conf").read_text()
+
+
+def test_leaf_and_dual_host_bootstraps_build_the_bond_data_plane(rendered):
+    leaf = (rendered / "nodes" / "leaf1" / "bootstrap.sh").read_text()
+    assert "ip link add dev mhbond1 type bond mode balance-rr miimon 100" in leaf
+    assert "ip link set dev eth5 master mhbond1" in leaf
+    assert "ip link set dev mhbond1 master br10" in leaf
+    host = (rendered / "nodes" / "dual1" / "bootstrap.sh").read_text()
+    assert "ip link add dev bond0 type bond mode balance-rr" in host
+    assert "echo 100 > /sys/class/net/bond0/bonding/miimon" in host
+    assert "ip link set dev eth1 master bond0" in host
+    assert "ip link set dev eth2 master bond0" in host
+    assert "ip addr add 10.10.1.4/24 dev bond0" in host
+    assert "ip route add default via 10.10.1.1" in host
+
+
+def test_dual_homed_host_attachments_are_rendered_in_topology(rendered):
+    topology = yaml.safe_load((rendered / "evpn-fabric.clab.yml").read_text())
+    endpoints = {endpoint for link in topology["topology"]["links"] for endpoint in link["endpoints"]}
+    assert {"dual1:eth1", "dual1:eth2", "leaf1:eth5", "leaf3:eth5"} <= endpoints
+
+
+def test_dual_homed_host_needs_two_attachments(inventory):
+    import copy
+    from evpnlab.inventory import validate_inventory
+
+    broken = copy.deepcopy(inventory)
+    broken["dual_homed_hosts"]["dual1"]["attachments"] = broken["dual_homed_hosts"]["dual1"]["attachments"][:1]
+    assert any("at least two leaf attachments" in e for e in validate_inventory(broken))

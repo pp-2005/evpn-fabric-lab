@@ -252,4 +252,94 @@ def validate_inventory(data: dict[str, Any]) -> list[str]:
             errors.append(f"host {host}: invalid interface name")
         _ipv4(hs.get("ipv4", ""), f"host {host}.ipv4", errors)
 
+    # Milestone 3: dual-homed hosts. A host is attached to multiple leaf ports,
+    # which share one EVPN Ethernet Segment (ESI) for all-active multihoming.
+    dual_hosts = data.get("dual_homed_hosts", {})
+    if not isinstance(dual_hosts, dict):
+        errors.append("dual_homed_hosts must be a mapping")
+        return errors
+    existing_ip = set()
+    for hs in hosts.values():
+        try:
+            existing_ip.add(str(ipaddress.ip_interface(str(hs.get("ipv4", ""))).ip))
+        except ValueError:
+            pass
+    for name, dh in dual_hosts.items():
+        label = f"dual_homed_hosts.{name}"
+        if not IFNAME_RE.fullmatch(name) or name in hosts:
+            errors.append(f"{label}: invalid or duplicate host name")
+        if not isinstance(dh, dict):
+            errors.append(f"{label}: must be a mapping")
+            continue
+        tenant = dh.get("tenant")
+        vlan = dh.get("vlan")
+        vni = dh.get("vni")
+        if tenant not in tenants:
+            errors.append(f"{label}: unknown tenant {tenant!r}")
+        if not isinstance(vlan, int) or not (1 <= vlan <= 4094):
+            errors.append(f"{label}: vlan must be 1..4094")
+        if not isinstance(vni, int) or not (1 <= vni <= 16777215):
+            errors.append(f"{label}: vni must be 1..16777215")
+        ip = _ipv4(dh.get("ipv4", ""), f"{label}.ipv4", errors)
+        if ip and str(ip.ip) in existing_ip:
+            errors.append(f"{label}: host IP {ip.ip} is already used")
+        if isinstance(dh.get("host_bond"), str) is False or not IFNAME_RE.fullmatch(str(dh.get("host_bond", ""))):
+            errors.append(f"{label}: host_bond must be a valid interface name")
+        esi = dh.get("esi")
+        if not isinstance(esi, dict):
+            errors.append(f"{label}: esi mapping is required")
+            esi = {}
+        if not isinstance(esi.get("id"), int) or not (1 <= esi.get("id", 0) <= 16777215):
+            errors.append(f"{label}.esi.id must be 1..16777215")
+        if not isinstance(esi.get("sys_mac"), str) or not MAC_RE.fullmatch(esi.get("sys_mac", "")):
+            errors.append(f"{label}.esi.sys_mac must be aa:bb:cc:dd:ee:ff")
+        if not isinstance(esi.get("leaf_bond"), str) or not IFNAME_RE.fullmatch(str(esi.get("leaf_bond", ""))):
+            errors.append(f"{label}.esi.leaf_bond must be a valid interface name")
+        if not isinstance(esi.get("df_pref"), int) or not (1 <= esi.get("df_pref", 0) <= 65535):
+            errors.append(f"{label}.esi.df_pref must be 1..65535")
+        attachments = dh.get("attachments")
+        if not isinstance(attachments, list) or len(attachments) < 2:
+            errors.append(f"{label}: at least two leaf attachments are required")
+            continue
+        seen_leaves: set[str] = set()
+        seen_host_ifs: set[str] = set()
+        for idx, attachment in enumerate(attachments):
+            alabel = f"{label}.attachments[{idx}]"
+            if not isinstance(attachment, dict):
+                errors.append(f"{alabel}: must be a mapping")
+                continue
+            leaf_name = attachment.get("leaf")
+            leaf = leaves.get(leaf_name)
+            if leaf is None:
+                errors.append(f"{alabel}: unknown leaf {leaf_name!r}")
+                continue
+            if leaf_name in seen_leaves:
+                errors.append(f"{alabel}: duplicate leaf {leaf_name}")
+            seen_leaves.add(leaf_name)
+            port = attachment.get("leaf_interface")
+            if not IFNAME_RE.fullmatch(str(port or "")):
+                errors.append(f"{alabel}: invalid leaf interface name")
+            if port in (leaf.get("interfaces") or {}):
+                errors.append(f"{alabel}: leaf port {port} is already an underlay interface")
+            if (leaf_name, port) in used_host_ports:
+                errors.append(f"{alabel}: leaf port {port} is already attached to another host")
+            used_host_ports.add((leaf_name, port))
+            host_if = attachment.get("host_interface")
+            if not IFNAME_RE.fullmatch(str(host_if or "")):
+                errors.append(f"{alabel}: invalid host interface name")
+            elif host_if in seen_host_ifs:
+                errors.append(f"{alabel}: duplicate host interface {host_if}")
+            seen_host_ifs.add(host_if)
+            matching = [s for s in (leaf.get("services") or []) if isinstance(s, dict) and s.get("tenant") == tenant and s.get("vlan") == vlan and s.get("vni") == vni]
+            if not matching:
+                errors.append(f"{alabel}: leaf {leaf_name} has no service for {tenant} VLAN {vlan} / VNI {vni}")
+                continue
+            svc = matching[0]
+            svi = _ipv4(svc.get("ipv4", ""), f"{alabel}: service svi", [])
+            if ip and svi:
+                if ip.network != svi.network:
+                    errors.append(f"{label}: IP {ip} is outside the service subnet {svi.network}")
+                if isinstance(dh.get("gateway"), str) is False or dh.get("gateway") != str(svi.ip):
+                    errors.append(f"{label}: gateway must be {svi.ip}")
+
     return errors

@@ -47,9 +47,10 @@ HOST_IPS = {
     "hostb3": "10.20.1.3",
     "hostb2": "10.20.2.2",
     "hostb4": "10.20.2.3",
+    "dual1": "10.10.1.4",
 }
 TENANT_HOSTS = {
-    "TenantA": ["hosta1", "hosta2", "hosta3", "hosta4"],
+    "TenantA": ["hosta1", "hosta2", "hosta3", "hosta4", "dual1"],
     "TenantB": ["hostb1", "hostb2", "hostb3", "hostb4"],
 }
 TENANT_PINGS = [
@@ -68,6 +69,7 @@ ISOLATION_PINGS = (
     ("hosta1", "10.20.2.2"),
     ("hostb1", "10.10.1.2"),
     ("hostb1", "10.10.2.2"),
+    ("dual1", "10.20.1.2"),
 )
 ANYCAST_GATEWAYS = (
     ("leaf1", "leaf3", "br10", "10.10.1.1/24", "aa:bb:cc:dd:10:01", "hosta1", "hosta3"),
@@ -180,9 +182,65 @@ def test_anycast_gateway_ip_and_mac_are_shared_by_paired_leaves():
         assert _ping(host_b, gateway), f"{host_b} cannot reach anycast gateway {gateway}"
 
 
+def test_evpn_multihoming_esi_is_active_on_leaf_pair():
+    def esi_ready() -> bool:
+        for leaf in ("leaf1", "leaf3"):
+            out = _vtysh(leaf, "show evpn es json")
+            if out.returncode != 0:
+                return False
+            entries = json.loads(out.stdout)
+            if not any(
+                item.get("accessPort") == "mhbond1"
+                and item.get("state") == "up"
+                and {"local", "remote"} <= set(item.get("flags", []))
+                for item in entries
+            ):
+                return False
+        return True
+
+    _wait_until(esi_ready, "EVPN Ethernet Segment up on leaf1 and leaf3", timeout=120)
+    for leaf in ("leaf1", "leaf3"):
+        entries = json.loads(_vtysh(leaf, "show evpn es json").stdout)
+        entry = next(item for item in entries if item.get("accessPort") == "mhbond1")
+        assert entry["esi"] == "03:aa:aa:39:00:00:01:00:00:01"
+
+
+def test_dual_homed_host_bond_is_active_on_both_links():
+    proc = _exec("dual1", "cat", "/proc/net/bonding/bond0").stdout
+    assert "Bonding Mode: load balancing (round-robin)" in proc
+    assert "MII Polling Interval (ms): 100" in proc
+    assert "Slave Interface: eth1" in proc
+    assert "Slave Interface: eth2" in proc
+    for iface in ("eth1", "eth2"):
+        tx = int(_exec("dual1", "cat", f"/sys/class/net/{iface}/statistics/tx_packets").stdout.strip())
+        assert tx > 0, f"{iface} has not transmitted any packets (not active-active)"
+
+
+def test_dual_homed_host_survives_one_access_link_failure(record_property):
+    targets = ("10.10.1.1", "10.10.1.2", "10.10.1.3", "10.10.2.2")
+
+    def reachable() -> bool:
+        return all(_ping("dual1", destination) for destination in targets)
+
+    _wait_until(reachable, "dual-homed host baseline", timeout=90)
+    result = _exec("leaf1", "ip", "link", "set", "dev", "eth5", "down")
+    assert result.returncode == 0, result.stderr
+    started = time.monotonic()
+    try:
+        _wait_until(reachable, "dual-homed host to keep working after leaf1:eth5 down", timeout=30, interval=0.25)
+        elapsed = time.monotonic() - started
+        print(f"\nObserved dual-homed failover time: {elapsed:.2f}s")
+        record_property("observed_dual_homed_failover_seconds", f"{elapsed:.2f}")
+    finally:
+        _exec("leaf1", "ip", "link", "set", "dev", "eth5", "up")
+
+    _wait_until(reachable, "dual-homed host after restoring leaf1:eth5", timeout=60)
+    _wait_until(lambda: "MII Polling Interval (ms): 100" in _exec("dual1", "cat", "/proc/net/bonding/bond0").stdout, "bond state after restore", timeout=30)
+
+
 def test_all_same_tenant_hosts_reach_each_other():
     _wait_until(_all_tenant_pings_ok, "all 24 directed same-tenant pings across four leaves", timeout=150)
-    assert len(TENANT_PINGS) == 24
+    assert len(TENANT_PINGS) == 32
 
 
 def test_tenants_are_isolated_from_each_other():
