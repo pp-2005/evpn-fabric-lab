@@ -278,3 +278,49 @@ def test_leaf_uplink_failure_fails_over_to_remaining_spine(record_property):
         return True
 
     _wait_until(recovered, "full OSPF recovery on all six routers", timeout=120)
+
+def test_spine_failure_keeps_fabric_forwarding(record_property):
+    def all_ospf_ok() -> bool:
+        for router, wanted in EXPECTED_OSPF_NEIGHBORS.items():
+            if _vtysh(router, "show ip ospf neighbor").stdout.count("Full/") != wanted:
+                return False
+        return True
+
+    def leaves_have_only_spine2() -> bool:
+        for leaf in LEAVES:
+            out = _vtysh(leaf, "show ip ospf neighbor").stdout
+            if out.count("Full/") != 1 or "172.29.1.2" not in out:
+                return False
+        return True
+
+    def all_bgp_ok() -> bool:
+        for router, wanted in EXPECTED_EVPN_PEERS.items():
+            out = _vtysh(router, "show bgp summary json")
+            if out.returncode != 0:
+                return False
+            peers = json.loads(out.stdout)["l2VpnEvpn"]["peers"]
+            if len(peers) != wanted or any(peer["state"] != "Established" for peer in peers.values()):
+                return False
+        return True
+
+    _wait_until(all_ospf_ok, "baseline OSPF before spine1 failure", timeout=90)
+    _wait_until(_all_tenant_pings_ok, "baseline tenant pings before spine1 failure", timeout=90)
+
+    for iface in ("eth1", "eth2", "eth3", "eth4"):
+        result = _vtysh("spine1", "configure terminal", f"interface {iface}", "shutdown")
+        assert result.returncode == 0, result.stderr
+    started = time.monotonic()
+    try:
+        _wait_until(leaves_have_only_spine2, "leaves to drop their adjacencies to spine1", timeout=60, interval=0.25)
+        _wait_until(_all_tenant_pings_ok, "all tenant pings through spine2 while spine1 is down", timeout=60)
+        elapsed = time.monotonic() - started
+        print(f"\nObserved spine1 failure recovery time: {elapsed:.2f}s")
+        record_property("observed_spine_failure_recovery_seconds", f"{elapsed:.2f}")
+        assert _vtysh("spine1", "show ip ospf neighbor").stdout.count("Full/") == 0
+    finally:
+        for iface in ("eth1", "eth2", "eth3", "eth4"):
+            _vtysh("spine1", "configure terminal", f"interface {iface}", "no shutdown")
+
+    _wait_until(all_ospf_ok, "all 16 OSPF adjacencies after restoring spine1", timeout=120)
+    _wait_until(all_bgp_ok, "all 16 EVPN BGP sessions after restoring spine1", timeout=120)
+    _wait_until(_all_tenant_pings_ok, "all tenant pings after restoring spine1", timeout=120)

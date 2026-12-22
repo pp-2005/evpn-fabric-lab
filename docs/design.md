@@ -4,7 +4,7 @@
 
 Take the OSPF/eBGP knowledge from NetOps Lab into data-center networking: a multi-tenant spine–leaf fabric where endpoint subnets live in VXLAN and EVPN carries MAC/IP and prefix reachability.
 
-## Milestone 3 (live-verified)
+## Milestone 4 (live-verified)
 
 - **2 spines:** spine1 (router-id 172.29.1.1), spine2 (172.29.1.2)
 - **4 leaves:** leaf1 (172.29.1.3, VTEP 172.30.1.3), leaf2 (172.29.1.4, VTEP 172.30.1.4), leaf3 (172.29.1.5, VTEP 172.30.1.5), leaf4 (172.29.1.6, VTEP 172.30.1.6)
@@ -12,6 +12,7 @@ Take the OSPF/eBGP knowledge from NetOps Lab into data-center networking: a mult
 - **2 tenants:** TenantA (VRF table 100, L3 VNI 1000); TenantB (VRF table 200, L3 VNI 2000)
 - **Shared anycast gateways:** each VLAN/subnet exists on two leaves with the same SVI IP and MAC
 - **EVPN all-active multihoming:** dual1 is bonded across leaf1 and leaf3; those leaves share one Ethernet Segment (ESI)
+- **Spine isolation tested:** all four uplinks on spine1 are shut; leaves retain spine2 and all 32 tenant pings remain reachable, with 12.40 s measured to adjacency + ping recovery
 
 ## Underlay address plan (all links /31)
 
@@ -92,12 +93,14 @@ Created by the generated bootstrap script around FRR startup:
 
 ## Failure model
 
-Two failures are tested:
+Three failures are tested:
 
-1. **Leaf uplink failure** — shut `leaf1:eth1` (uplink to spine1) with vtysh. OSPF removes the affected adjacencies; the remaining leaf1–spine2 paths carry traffic. The test waits for two representative tenant pings, records the time (0.69 s in this run, 0.25 s polling), verifies all 32 same-tenant pings during failure, then issues `no shutdown` and waits for ping, OSPF and ESI recovery.
-2. **Dual-homed access-link failure** — `ip link set dev eth5 down` on leaf1. The host bond's miimon removes eth1; traffic uses eth2 → leaf3. The test waits for four targets to respond (including hosta1 on leaf1 via the overlay), records the time (1.51 s in this run), then brings eth5 back up; both host bond slaves return and all 32 pings pass again.
+1. **Leaf uplink failure** — shut `leaf1:eth1` (uplink to spine1) with vtysh. OSPF removes the affected adjacencies; the remaining leaf1–spine2 paths carry traffic. The test waits for two representative tenant pings, records the time (0.66 s in this run, 0.25 s polling), verifies all 32 same-tenant pings during failure, then issues `no shutdown` and waits for ping, OSPF and ESI recovery.
+2. **Dual-homed access-link failure** — `ip link set dev eth5 down` on leaf1. The host bond's miimon removes eth1; traffic uses eth2 → leaf3. The test waits for four targets to respond (including hosta1 on leaf1 via the overlay), records the time (1.39 s in this run), then brings eth5 back up; both host bond slaves return and all 32 pings pass again.
 
-Scope limits (not yet implemented): no 802.3ad LACP negotiation, no BFD, no spine failure test, no external border/Internet edge, no traffic generator.
+3. **Spine1 isolation** — all four uplinks on spine1 are shut with vtysh. All four leaves lose their spine1 OSPF adjacency and keep only the Full adjacency to spine2; all 32 tenant pings still pass. The test measures from after the last shutdown command returns until the leaves show only spine2 and all pings pass: **12.40 s** in this run. It then restores all four interfaces and waits until all 16 OSPF adjacencies, all 16 EVPN BGP sessions and all 32 pings are back.
+
+Scope limits (not yet implemented): no 802.3ad LACP integration (an LACP trial reached LACP up state but routed traffic broke, so the verified bond remains static balance-rr), no BFD, no external border/Internet edge, no traffic generator.
 
 ## References
 

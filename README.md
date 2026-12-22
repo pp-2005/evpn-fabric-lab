@@ -2,7 +2,7 @@
 
 **An intent-driven, multi-tenant EVPN/VXLAN spine–leaf fabric on Containerlab + FRRouting.**
 
-Milestone 3 is live-verified: **2 spines, 4 leaves, 9 hosts (8 single-homed + 1 dual-homed), 2 isolated tenants**, shared anycast gateways, EVPN all-active multihoming (ESI), OSPF underlay, iBGP EVPN overlay (spines as route reflectors), VXLAN data plane, and symmetric IRB across leaves.
+Milestone 4 is live-verified: **2 spines, 4 leaves, 9 hosts (8 single-homed + 1 dual-homed), 2 isolated tenants**, shared anycast gateways, EVPN all-active multihoming (ESI), OSPF underlay, iBGP EVPN overlay (spines as route reflectors), VXLAN data plane, symmetric IRB, and spine-failure recovery.
 
 ## Topology
 
@@ -45,7 +45,7 @@ Each tenant subnet is present on **two leaves** with the same gateway IP and MAC
 - OSPF area 0 underlay across eight /31 spine–leaf links with loopbacks advertised.
 - iBGP AS 65000 EVPN overlay: every leaf peers with both spines; spines are route reflectors (4 EVPN peers each).
 - VXLAN L2VNIs + a per-tenant L3VNI; two Linux VRFs per leaf provide isolation.
-- Leaf uplink failure: tested by shutting leaf1:eth1; both tenants keep working through spine2.
+- Leaf uplink failure and full spine1 isolation: both tested; spine2 carries traffic while spine1 is isolated.
 - EVPN multihoming: dual1 is bond0 over leaf1:eth5 + leaf3:eth5; both leaves use the same ESI values and `evpn mh uplink` on their spine links.
 
 ### EVPN multihoming (Milestone 3)
@@ -54,14 +54,14 @@ Each tenant subnet is present on **two leaves** with the same gateway IP and MAC
 - `leaf1` and `leaf3` each create `mhbond1` and attach it to `br10`. Both use `es-id 1`, `es-sys-mac aa:aa:39:00:00:01` and `es-df-pref 101` — the same ESI: `03:aa:aa:39:00:00:01:00:00:01`.
 - ESI state is `up` on both leaves (local + remote); the live test confirms this with `show evpn es json`.
 - Both host bond slaves transmit traffic (active-active). Failure of `leaf1:eth5` leaves dual1 reachable through leaf3; after `ip link set eth5 up` both slaves are up again.
-- The bond is a static Linux balance-rr LAG, not 802.3ad LACP negotiation; this milestone proves ESI/all-active forwarding, not LACP.
+- The bond is a static Linux balance-rr LAG, not 802.3ad LACP negotiation; this milestone proves ESI/all-active forwarding, not LACP. An 802.3ad LACP trial reached LACP up state with both links in one aggregator, but cross-subnet and routed traffic failed; the repo reverted to the verified balance-rr mode.
 
 ## Live-verified results (2026-12-22)
 
 | Evidence | Result |
 |---|---|
 | Unit tests | **19 passed** |
-| Live tests | **10 passed**, 93.45 s run |
+| Live tests | **11 passed**, 154.43 s run |
 | OSPF adjacencies Full | **16 / 16** directed (spines 4 each, leaves 2 each) |
 | EVPN BGP sessions Established | **16 / 16** (spines 4 each, leaves 2 each) |
 | EVPN VNI mapping | expected 4 VNIs per leaf: two L2 + two L3 |
@@ -70,12 +70,13 @@ Each tenant subnet is present on **two leaves** with the same gateway IP and MAC
 | Dual1 bond | `bond0` round-robin/miimon 100; both eth1 and eth2 MII up and transmitting |
 | Same-tenant directed pings | **32 / 32** (TenantA 20, TenantB 12) |
 | Tenant isolation | 5 cross-tenant probes blocked |
-| Dual-homed link failure | **1.51 s** observed when leaf1:eth5 is shut; dual1 stays reachable via leaf3 |
-| Leaf1 uplink failure | **0.69 s** observed failover to the remaining spine |
-| Restore | 32 pings pass, 16 OSPF adjacencies Full, both dual1 bond slaves up |
+| Dual-homed link failure | **1.39 s** observed when leaf1:eth5 is shut; dual1 stays reachable via leaf3 |
+| Leaf1 uplink failure | **0.66 s** observed failover to the remaining spine |
+| Spine1 isolation | **12.40 s** recovery; all 4 spine1 uplinks shut, leaves keep only spine2 adjacency, all 32 pings pass through spine2 |
+| Restore | 32 pings pass, all 16 OSPF adjacencies and all 16 EVPN sessions restored, both dual1 bond slaves up |
 
 Environment: WSL2 Ubuntu, Docker Engine 27.5.1, Containerlab 0.83.0, FRRouting 10.7.1.
-The failure times are measured by the live test after the shutdown command returns; the dual-homed test waits for four representative ping targets and the leaf-uplink test for two. The live test polls every 0.25 s. Full details: [docs/verification.md](docs/verification.md). Design and packet walks: [docs/design.md](docs/design.md).
+The failure times are measured by the live test after the shutdown command returns: the dual-homed test waits for four representative ping targets, the leaf-uplink test for two, and the spine1-isolation test waits until all four leaves have only spine2 as a Full OSPF adjacency and all 32 same-tenant pings pass. The live test polls every 0.25 s. Full details: [docs/verification.md](docs/verification.md). Design and packet walks: [docs/design.md](docs/design.md).
 
 ## Quick start (WSL2 Ubuntu)
 
@@ -127,7 +128,7 @@ templates/evpn-fabric.clab.yml.j2 Containerlab topology
 evpnlab/inventory.py              validation and error messages
 evpnlab/render.py                 deterministic renderer
 evpnlab/cli.py                    render / preflight / deploy / destroy
-tests/                            19 unit tests + 10 live tests
+tests/                            19 unit tests + 11 live tests
 docs/design.md                    architecture, address plan, VLAN/VNI table, packet walk
 docs/verification.md              actual measured run
 ```
@@ -143,10 +144,9 @@ docs/verification.md              actual measured run
 
 ## Next milestones
 
-1. Spine failure tests and BGP session failure/restore coverage.
-2. Replace the static balance-rr bond with 802.3ad LACP and add a second Ethernet Segment.
-3. Diagram export, before/after failover screenshots, short demo video.
-4. GitHub push (not done yet) and repository topics.
+1. Make 802.3ad LACP work end-to-end — a trial brought LACP up but broke EVPN routed traffic, so the verified mode stays balance-rr.
+2. Diagram export, before/after failure screenshots, short demo video.
+3. GitHub push (not done yet) and repository topics.
 
 ## Related work
 
