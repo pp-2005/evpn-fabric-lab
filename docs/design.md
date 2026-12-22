@@ -4,7 +4,7 @@
 
 Take the OSPF/eBGP knowledge from NetOps Lab into data-center networking: a multi-tenant spine–leaf fabric where endpoint subnets live in VXLAN and EVPN carries MAC/IP and prefix reachability.
 
-## Milestone 5 (live-verified)
+## Milestone 6 (live-verified)
 
 - **2 spines:** spine1 (router-id 172.29.1.1), spine2 (172.29.1.2)
 - **4 leaves:** leaf1 (172.29.1.3, VTEP 172.30.1.3), leaf2 (172.29.1.4, VTEP 172.30.1.4), leaf3 (172.29.1.5, VTEP 172.30.1.5), leaf4 (172.29.1.6, VTEP 172.30.1.6)
@@ -83,6 +83,8 @@ Created by the generated bootstrap script around FRR startup:
 - Hosts get their tenant IP and default route via their local anycast SVI.
 - leaf1/leaf3 additionally create `mhbond1` (802.3ad, miimon 100, LACP active/fast), write the shared LACP system MAC to `ad_actor_system`, enslave `eth5`, and attach it as an access port to `br10`; the `dual1` bootstrap creates `bond0` through sysfs (mode 4 = 802.3ad, miimon 100, fast LACP) with its two member links and the 10.10.1.4/24 address.
 
+See [docs/test-matrix.md](test-matrix.md) for the 102-case live coverage map. A further extension with two dual-homed hosts / two ESIs was trialed but caused inconsistent cross-subnet forwarding in FRR 10.7 and was reverted; the verified scope remains one ESI/one dual-homed host.
+
 ## Example packet walks
 
 **Same subnet, different leaves** — hosta1 (leaf1) → hosta3 (leaf3, both 10.10.1.0/24): leaf1 bridges toward the local br10 SVI, learns hosta3's MAC/IP via EVPN Type-2 and sends the frame in VXLAN VNI 10 to leaf3. No L3VNI is used.
@@ -95,10 +97,10 @@ Created by the generated bootstrap script around FRR startup:
 
 Three failures are tested:
 
-1. **Leaf uplink failure** — shut `leaf1:eth1` (uplink to spine1) with vtysh. OSPF removes the affected adjacencies; the remaining leaf1–spine2 paths carry traffic. The test waits for two representative tenant pings, records the time (0.60 s in this run, 0.25 s polling), verifies all 32 same-tenant pings during failure, then issues `no shutdown` and waits for ping, OSPF and ESI recovery.
-2. **Dual-homed access-link failure** — `ip link set dev eth5 down` on leaf1. The host bond's miimon removes eth1; traffic uses eth2 → leaf3. The test waits for four targets to respond (including hosta1 on leaf1 via the overlay), records the time (1.40 s in this run), then brings eth5 back up; both host bond slaves return and all 32 pings pass again.
+1. **Leaf uplink failure** — shut `leaf1:eth1` (uplink to spine1) with vtysh. OSPF removes the affected adjacencies; the remaining leaf1–spine2 paths carry traffic. The test waits for two representative tenant pings, records the time (0.71 s in this run, 0.25 s polling), verifies all 32 same-tenant pings during failure, then issues `no shutdown` and waits for ping, OSPF and ESI recovery.
+2. **Dual-homed access-link failure** — `ip link set dev eth5 down` on leaf1. The host bond's miimon removes eth1; traffic uses eth2 → leaf3. The test waits for four targets to respond (including hosta1 on leaf1 via the overlay), records the time (1.41 s from leaf1:eth5 down, 1.63 s from leaf3:eth5 down, 0.25 s polling), then brings eth5 back up; both host bond slaves return and all 32 pings pass again.
 
-3. **Spine1 isolation** — all four uplinks on spine1 are shut with vtysh. All four leaves lose their spine1 OSPF adjacency and keep only the Full adjacency to spine2; all 32 tenant pings still pass. The test measures from after the last shutdown command returns until the leaves show only spine2 and all pings pass: **12.53 s** in this run. It then restores all four interfaces and waits until all 16 OSPF adjacencies, all 16 EVPN BGP sessions and all 32 pings are back.
+3. **Spine1 isolation** — all four uplinks on spine1 are shut with vtysh. All four leaves lose their spine1 OSPF adjacency and keep only the Full adjacency to spine2; all 32 tenant pings still pass. The test measures from after the last shutdown command returns until the leaves show only spine2 and all pings pass: **14.53 s** in this run. It then restores all four interfaces and waits until all 16 OSPF adjacencies, all 16 EVPN BGP sessions and all 32 pings are back.
 
 Scope limits (not yet implemented): no BFD, no external border/Internet edge, no traffic generator; only one dual-homed host / one Ethernet Segment is covered.
 

@@ -4,7 +4,7 @@
 
 ![EVPN Fabric Lab topology: spines, leaves, anycast gateways and the LACP dual-homed host](docs/topology.svg)
 
-Milestone 5 is live-verified: **2 spines, 4 leaves, 9 hosts (8 single-homed + 1 dual-homed), 2 isolated tenants**, shared anycast gateways, EVPN all-active multihoming (ESI) with **802.3ad LACP**, OSPF underlay, iBGP EVPN overlay (spines as route reflectors), VXLAN data plane, symmetric IRB, and spine-failure recovery.
+Milestone 6 is live-verified: **2 spines, 4 leaves, 9 hosts (8 single-homed + 1 dual-homed), 2 isolated tenants**, shared anycast gateways, EVPN all-active multihoming (ESI) with **802.3ad LACP**, OSPF underlay, iBGP EVPN overlay (spines as route reflectors), VXLAN data plane, symmetric IRB, and spine-failure recovery.
 
 ## Topology
 
@@ -63,7 +63,7 @@ Each tenant subnet is present on **two leaves** with the same gateway IP and MAC
 | Evidence | Result |
 |---|---|
 | Unit tests | **20 passed** |
-| Live tests | **11 passed**, 153.08 s run |
+| Live tests | **102 passed**, 191.05 s run (15 live test functions expanded over parameterized cases) |
 | OSPF adjacencies Full | **16 / 16** directed (spines 4 each, leaves 2 each) |
 | EVPN BGP sessions Established | **16 / 16** (spines 4 each, leaves 2 each) |
 | EVPN VNI mapping | expected 4 VNIs per leaf: two L2 + two L3 |
@@ -73,12 +73,36 @@ Each tenant subnet is present on **two leaves** with the same gateway IP and MAC
 | Dual1 bond | both eth1 and eth2 MII up and transmitting |
 | Same-tenant directed pings | **32 / 32** (TenantA 20, TenantB 12) |
 | Tenant isolation | 5 cross-tenant probes blocked |
-| Dual-homed link failure | **1.40 s** observed when leaf1:eth5 is shut; dual1 stays reachable via leaf3 |
-| Leaf1 uplink failure | **0.60 s** observed failover to the remaining spine |
-| Spine1 isolation | **12.53 s** recovery; all 4 spine1 uplinks shut, leaves keep only spine2 adjacency, all 32 pings pass through spine2 |
+| Dual-homed link failure | **1.41 s** (leaf1:eth5 down) and **1.63 s** (leaf3:eth5 down); dual1 stays reachable via the surviving leaf |
+| Leaf1 uplink failure | **0.71 s** observed failover to the remaining spine |
+| Spine1 isolation | **14.53 s** recovery; all 4 spine1 uplinks shut, leaves keep only spine2 adjacency, all 32 pings pass through spine2 |
 | Restore | 32 pings pass, all 16 OSPF adjacencies and all 16 EVPN sessions restored, both dual1 bond slaves up |
 
 Environment: WSL2 Ubuntu, Docker Engine 27.5.1, Containerlab 0.83.0, FRRouting 10.7.1.
+
+
+### Expanded live-test matrix (102 cases)
+
+| Test group | Cases | What it proves |
+|---|---:|---|
+| OSPF adjacency count | 1 | every router has its expected Full neighbours (16 directed adjacencies) |
+| EVPN BGP session state | 1 | all 16 iBGP EVPN sessions Established |
+| EVPN VNI map | 1 | every leaf has its expected L2 + L3 VNIs |
+| Anycast gateway IP/MAC + local ping | 1 | shared SVI identity on paired leaves, local gateway reachable |
+| ESI state | 1 | EVPN Ethernet Segment up on both leaves with local + remote flags |
+| LACP aggregation | 1 | host + leaf bonds are 802.3ad, host slaves share one aggregator |
+| Same-tenant directed pings | **32** | every host reaches every same-tenant peer (TenantA 20, TenantB 12) |
+| Host → local anycast gateway | **9** | every host has a working first-hop gateway |
+| Router loopback ↔ loopback (underlay) | **30** | every router reaches every other router's loopback |
+| Leaf → every VTEP loopback | **16** | every leaf can reach all four VTEP addresses |
+| EVPN Type-2/3/5 visibility | **4** | each leaf sees MAC/IP, IMET and IP-prefix routes in its EVPN table |
+| Tenant isolation | 1 (6 probes) | cross-tenant traffic fails in both directions |
+| Dual-homed access-link failure | **2** | dual1 survives leaf1:eth5 down and leaf3:eth5 down |
+| Leaf uplink failure | 1 | leaf1 continues via spine2 when its spine1 uplink is shut |
+| Spine1 isolation | 1 | all tenants survive all four spine1 uplinks being shut |
+| **Total** | **102** | 102 passed, 20 unit tests passed |
+
+Details of parameter IDs and grouping are in [docs/test-matrix.md](docs/test-matrix.md).
 The failure times are measured by the live test after the shutdown command returns: the dual-homed test waits for four representative ping targets, the leaf-uplink test for two, and the spine1-isolation test waits until all four leaves have only spine2 as a Full OSPF adjacency and all 32 same-tenant pings pass. The live test polls every 0.25 s. Full details: [docs/verification.md](docs/verification.md). Design and packet walks: [docs/design.md](docs/design.md).
 
 ## Quick start (WSL2 Ubuntu)
@@ -135,6 +159,7 @@ tests/                            20 unit tests + 11 live tests
 docs/design.md                    architecture, address plan, VLAN/VNI table, packet walk
 docs/topology.svg                 exported topology diagram (spines, leaves, hosts, LACP, anycast)
 docs/verification.md              actual measured run
+docs/test-matrix.md               expanded 102-case test matrix
 docs/demo.md                      2–3 minute recording script
 ```
 
@@ -151,7 +176,7 @@ docs/demo.md                      2–3 minute recording script
 
 1. Capture before/after failure screenshots and record the 2–3 minute demo video using [docs/demo.md](docs/demo.md).
 2. GitHub push — not done yet; the local repo has no remote, and there is no `evpn-fabric-lab` repo or GitHub login available yet.
-3. Optional next engineering step: a second Ethernet Segment, dual-homed TenantB host, BFD or an external border.
+3. Optional next engineering step: a second Ethernet Segment or dual-homed TenantB host (a multi-ESI trial was reverted after inconsistent cross-subnet forwarding), BFD, or an external border.
 
 ## Related work
 

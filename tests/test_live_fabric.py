@@ -79,6 +79,33 @@ ANYCAST_GATEWAYS = (
 )
 
 
+ROUTER_LOOPBACKS = {
+    "spine1": "172.29.1.1",
+    "spine2": "172.29.1.2",
+    "leaf1": "172.29.1.3",
+    "leaf2": "172.29.1.4",
+    "leaf3": "172.29.1.5",
+    "leaf4": "172.29.1.6",
+}
+UNDERLAY_PINGS = [
+    (source, destination, ROUTER_LOOPBACKS[destination])
+    for source in ROUTERS
+    for destination in ROUTERS
+    if source != destination
+]
+VTEP_IPS = ("172.30.1.3", "172.30.1.4", "172.30.1.5", "172.30.1.6")
+VTEP_PINGS = [(leaf, ip) for leaf in LEAVES for ip in VTEP_IPS]
+HOST_GATEWAYS = tuple(
+    (host, ".".join(ip.split(".")[:3]) + ".1") for host, ip in HOST_IPS.items()
+)
+# (host, leaf whose port to the host is shut, the leaf port name)
+DUAL_FAILURE_CASES = (
+    ("dual1", "leaf1", "eth5"),
+    ("dual1", "leaf3", "eth5"),
+)
+
+
+
 def _container(node: str) -> str:
     return f"clab-{LAB}-{node}"
 
@@ -236,27 +263,33 @@ def test_dual_homed_host_bond_is_an_aggregated_lacp_lag():
         assert tx > 0, f"{iface} has not transmitted any packets (not active-active)"
 
 
-def test_dual_homed_host_survives_one_access_link_failure(record_property):
+@pytest.mark.parametrize(
+    ("host", "leaf", "leaf_port"),
+    DUAL_FAILURE_CASES,
+    ids=[f"{host}-{leaf}:{port}" for host, leaf, port in DUAL_FAILURE_CASES],
+)
+def test_dual_homed_host_survives_one_access_link_failure(host, leaf, leaf_port, record_property):
     targets = ("10.10.1.1", "10.10.1.2", "10.10.1.3", "10.10.2.2")
 
     def reachable() -> bool:
-        return all(_ping("dual1", destination) for destination in targets)
+        return all(_ping(host, destination) for destination in targets)
 
-    _wait_until(reachable, "dual-homed host baseline", timeout=90)
-    result = _exec("leaf1", "ip", "link", "set", "dev", "eth5", "down")
+    _wait_until(reachable, f"{host} baseline", timeout=90)
+    result = _exec(leaf, "ip", "link", "set", "dev", leaf_port, "down")
     assert result.returncode == 0, result.stderr
     started = time.monotonic()
     try:
-        _wait_until(reachable, "dual-homed host to keep working after leaf1:eth5 down", timeout=30, interval=0.25)
+        _wait_until(reachable, f"{host} to keep working after {leaf}:{leaf_port} down", timeout=30, interval=0.25)
         elapsed = time.monotonic() - started
-        print(f"\nObserved dual-homed failover time: {elapsed:.2f}s")
-        record_property("observed_dual_homed_failover_seconds", f"{elapsed:.2f}")
+        print(f"\nObserved dual-homed failover ({host}; {leaf}:{leaf_port} down): {elapsed:.2f}s")
+        record_property(f"observed_dual_homed_failover_seconds_{host}_{leaf}", f"{elapsed:.2f}")
     finally:
-        _exec("leaf1", "ip", "link", "set", "dev", "eth5", "up")
+        _exec(leaf, "ip", "link", "set", "dev", leaf_port, "up")
 
-    _wait_until(reachable, "dual-homed host after restoring leaf1:eth5", timeout=60)
+    _wait_until(reachable, f"{host} after restoring {leaf}:{leaf_port}", timeout=60)
+
     def bond_restored() -> bool:
-        proc = _exec("dual1", "cat", "/proc/net/bonding/bond0").stdout
+        proc = _exec(host, "cat", "/proc/net/bonding/bond0").stdout
         blocks = proc.split("Slave Interface: ")[1:]
         if len(blocks) != 2 or "MII Polling Interval (ms): 100" not in proc:
             return False
@@ -268,9 +301,45 @@ def test_dual_homed_host_survives_one_access_link_failure(record_property):
     _wait_until(bond_restored, "both LACP bond members restored and aggregated", timeout=60)
 
 
-def test_all_same_tenant_hosts_reach_each_other():
-    _wait_until(_all_tenant_pings_ok, "all 32 directed same-tenant pings across four leaves", timeout=150)
-    assert len(TENANT_PINGS) == 32
+@pytest.mark.parametrize(
+    ("source", "destination", "ip"),
+    TENANT_PINGS,
+    ids=[f"{source}->{destination}" for source, destination, _ in TENANT_PINGS],
+)
+def test_same_tenant_reachability(source, destination, ip):
+    _wait_until(lambda: _ping(source, ip), f"{source} -> {destination} ({ip})", timeout=90)
+
+
+@pytest.mark.parametrize(
+    ("host", "gateway"),
+    HOST_GATEWAYS,
+    ids=[host for host, _ in HOST_GATEWAYS],
+)
+def test_each_host_reaches_its_anycast_gateway(host, gateway):
+    _wait_until(lambda: _ping(host, gateway), f"{host} -> gateway {gateway}", timeout=90)
+
+
+@pytest.mark.parametrize(
+    ("source", "destination", "ip"),
+    UNDERLAY_PINGS,
+    ids=[f"{source}->{destination}" for source, destination, _ in UNDERLAY_PINGS],
+)
+def test_router_loopback_underlay_reachability(source, destination, ip):
+    _wait_until(lambda: _ping(source, ip), f"underlay {source} -> {destination} ({ip})", timeout=90)
+
+
+@pytest.mark.parametrize(("leaf", "vtep"), VTEP_PINGS, ids=[f"{leaf}->{vtep}" for leaf, vtep in VTEP_PINGS])
+def test_leaf_reaches_every_vtep_loopback(leaf, vtep):
+    _wait_until(lambda: _ping(leaf, vtep), f"leaf {leaf} -> VTEP {vtep}", timeout=90)
+
+
+@pytest.mark.parametrize("leaf", LEAVES)
+def test_evpn_type2_type3_type5_routes_are_visible_on_leaf(leaf):
+    def route_types_ok() -> bool:
+        out = _vtysh(leaf, "show bgp l2vpn evpn").stdout
+        return all(token in out for token in ("[2]:", "[3]:", "[5]:"))
+
+    _wait_until(route_types_ok, f"EVPN Type-2/3/5 routes visible on {leaf}", timeout=120)
 
 
 def test_tenants_are_isolated_from_each_other():
