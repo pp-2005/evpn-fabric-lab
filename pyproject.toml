@@ -9,6 +9,9 @@ description = "Intent-driven multi-tenant EVPN/VXLAN spine-leaf fabric lab"
 requires-python = ">=3.10"
 dependencies = ["Jinja2>=3.1", "PyYAML>=6.0"]
 
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
 [project.scripts]
 evpnlab = "evpnlab.cli:main"
 

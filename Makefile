@@ -4,7 +4,7 @@ PYTHON ?= python3
 .PHONY: install render preflight up down test test-live
 
 install:
-	$(PYTHON) -m pip install -e .
+	$(PYTHON) -m pip install -e ".[dev]"
 
 render:
 	$(PYTHON) -m evpnlab render

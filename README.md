@@ -58,7 +58,7 @@ The failure time is measured by the live test from after `shutdown` returned unt
 cd ~/evpn-fabric-lab
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e .
+pip install -e ".[dev]"
 make preflight
 make up
 make test-live
