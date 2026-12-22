@@ -175,7 +175,7 @@ def validate_inventory(data: dict[str, Any]) -> list[str]:
                 pass
     # Host links use leaf ports that must not be underlay interfaces.
     used_host_ports: set[tuple[str, str]] = set()
-    used_vnis: dict[int, str] = dict(tenant_l3)
+    vni_signatures: dict[int, tuple[object, object, object, object, object]] = {}
     used_hosts: set[str] = set()
     for lname, leaf in leaves.items():
         services = leaf.get("services")
@@ -196,16 +196,26 @@ def validate_inventory(data: dict[str, Any]) -> list[str]:
             vni = svc.get("vni")
             if not isinstance(vni, int) or not (1 <= vni <= 16777215):
                 errors.append(f"{label}: vni must be 1..16777215")
-            elif vni in used_vnis:
-                errors.append(f"{label}: vni {vni} already used by {used_vnis[vni]}")
-            else:
-                used_vnis[vni] = f"{lname}/{bridge}"
+            elif vni in tenant_l3.values():
+                errors.append(f"{label}: L2 vni {vni} conflicts with a tenant l3_vni")
             vlan = svc.get("vlan")
             if not isinstance(vlan, int) or not (1 <= vlan <= 4094):
                 errors.append(f"{label}: vlan must be 1..4094")
             svi = _ipv4(svc.get("ipv4", ""), f"{label}.ipv4", errors)
             if not isinstance(svc.get("mac"), str) or not MAC_RE.fullmatch(svc.get("mac", "")):
                 errors.append(f"{label}: mac must be aa:bb:cc:dd:ee:ff")
+            if isinstance(vni, int) and 1 <= vni <= 16777215 and vni not in tenant_l3.values():
+                # A VNI may appear on several leaves only for the same anycast service:
+                # same tenant, VLAN, bridge name, gateway IP and MAC.
+                signature = (tenant, vlan, bridge, str(svi) if svi else None, svc.get("mac"))
+                previous = vni_signatures.get(vni)
+                if previous is None:
+                    vni_signatures[vni] = signature
+                elif previous != signature:
+                    errors.append(
+                        f"{label}: vni {vni} conflicts with another service; "
+                        "an anycast VNI needs the same tenant, VLAN, bridge, SVI and MAC on every leaf"
+                    )
             host = svc.get("host")
             if host not in hosts:
                 errors.append(f"{label}: unknown host {host!r}")

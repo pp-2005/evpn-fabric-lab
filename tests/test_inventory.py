@@ -32,7 +32,7 @@ def test_duplicate_l2_vni_is_rejected(inventory):
     broken = copy.deepcopy(inventory)
     broken["leaves"]["leaf2"]["services"][0]["vni"] = 10
     errors = validate_inventory(broken)
-    assert any("vni 10 already used" in e for e in errors)
+    assert any("vni 10 conflicts" in e for e in errors)
 
 
 def test_wrong_host_gateway_is_rejected(inventory):

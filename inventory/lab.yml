@@ -1,4 +1,5 @@
 # Source of truth for the EVPN/VXLAN fabric.
+# Milestone 2: 2 spines + 4 leaves, 2 tenants, shared anycast gateways.
 # Edit this file, then run: python -m evpnlab render
 lab:
   name: evpn-fabric-lab
@@ -20,12 +21,16 @@ spines:
     interfaces:
       eth1: {address: 172.16.1.0/31, peer: leaf1, peer_interface: eth1}
       eth2: {address: 172.16.1.2/31, peer: leaf2, peer_interface: eth1}
+      eth3: {address: 172.16.1.4/31, peer: leaf3, peer_interface: eth1}
+      eth4: {address: 172.16.1.6/31, peer: leaf4, peer_interface: eth1}
   spine2:
     loopback: 172.29.1.2/32
     router_id: 172.29.1.2
     interfaces:
       eth1: {address: 172.16.1.8/31, peer: leaf1, peer_interface: eth2}
       eth2: {address: 172.16.1.10/31, peer: leaf2, peer_interface: eth2}
+      eth3: {address: 172.16.1.12/31, peer: leaf3, peer_interface: eth2}
+      eth4: {address: 172.16.1.14/31, peer: leaf4, peer_interface: eth2}
 
 tenants:
   TenantA:
@@ -80,6 +85,50 @@ leaves:
         ipv4: 10.20.2.1/24
         mac: "aa:bb:cc:dd:40:01"
         host: hostb2
+  leaf3:
+    loopback: 172.29.1.5/32
+    router_id: 172.29.1.5
+    vtep_loopback: 172.30.1.5/32
+    interfaces:
+      eth1: {address: 172.16.1.5/31, peer: spine1, peer_interface: eth3}
+      eth2: {address: 172.16.1.13/31, peer: spine2, peer_interface: eth3}
+    services:
+      - name: br10
+        tenant: TenantA
+        vlan: 10
+        vni: 10
+        ipv4: 10.10.1.1/24
+        mac: "aa:bb:cc:dd:10:01"
+        host: hosta3
+      - name: br30
+        tenant: TenantB
+        vlan: 30
+        vni: 30
+        ipv4: 10.20.1.1/24
+        mac: "aa:bb:cc:dd:30:01"
+        host: hostb3
+  leaf4:
+    loopback: 172.29.1.6/32
+    router_id: 172.29.1.6
+    vtep_loopback: 172.30.1.6/32
+    interfaces:
+      eth1: {address: 172.16.1.7/31, peer: spine1, peer_interface: eth4}
+      eth2: {address: 172.16.1.15/31, peer: spine2, peer_interface: eth4}
+    services:
+      - name: br20
+        tenant: TenantA
+        vlan: 20
+        vni: 20
+        ipv4: 10.10.2.1/24
+        mac: "aa:bb:cc:dd:20:01"
+        host: hosta4
+      - name: br40
+        tenant: TenantB
+        vlan: 40
+        vni: 40
+        ipv4: 10.20.2.1/24
+        mac: "aa:bb:cc:dd:40:01"
+        host: hostb4
 
 hosts:
   hosta1:
@@ -113,4 +162,36 @@ hosts:
     tenant: TenantB
     vlan: 40
     ipv4: 10.20.2.2/24
+    gateway: 10.20.2.1
+  hosta3:
+    leaf: leaf3
+    leaf_interface: eth3
+    interface: eth1
+    tenant: TenantA
+    vlan: 10
+    ipv4: 10.10.1.3/24
+    gateway: 10.10.1.1
+  hostb3:
+    leaf: leaf3
+    leaf_interface: eth4
+    interface: eth1
+    tenant: TenantB
+    vlan: 30
+    ipv4: 10.20.1.3/24
+    gateway: 10.20.1.1
+  hosta4:
+    leaf: leaf4
+    leaf_interface: eth3
+    interface: eth1
+    tenant: TenantA
+    vlan: 20
+    ipv4: 10.10.2.3/24
+    gateway: 10.10.2.1
+  hostb4:
+    leaf: leaf4
+    leaf_interface: eth4
+    interface: eth1
+    tenant: TenantB
+    vlan: 40
+    ipv4: 10.20.2.3/24
     gateway: 10.20.2.1

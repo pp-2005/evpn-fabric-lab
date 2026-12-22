@@ -1,4 +1,4 @@
-"""Live checks for the two-spine/two-leaf EVPN/VXLAN fabric.
+"""Live checks for the two-spine/four-leaf EVPN/VXLAN fabric.
 
 Run only after: make up
     RUN_LIVE=1 python -m pytest -q -m live -s
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from typing import Any, Callable
@@ -20,10 +21,60 @@ pytestmark = [
 ]
 
 LAB = "evpn-fabric-lab"
-ROUTERS = ("spine1", "spine2", "leaf1", "leaf2")
-TENANT_PINGS = (("hosta1", "hosta2", "10.10.2.2"), ("hostb1", "hostb2", "10.20.2.2"))
-# destination when the source is leaf1's local host
-ISOLATION_PINGS = (("hosta1", "10.20.1.2"), ("hosta1", "10.20.2.2"))
+ROUTERS = ("spine1", "spine2", "leaf1", "leaf2", "leaf3", "leaf4")
+SPINES = ("spine1", "spine2")
+LEAVES = ("leaf1", "leaf2", "leaf3", "leaf4")
+EXPECTED_OSPF_NEIGHBORS = {
+    "spine1": 4, "spine2": 4,
+    "leaf1": 2, "leaf2": 2, "leaf3": 2, "leaf4": 2,
+}
+EXPECTED_EVPN_PEERS = {
+    "spine1": 4, "spine2": 4,
+    "leaf1": 2, "leaf2": 2, "leaf3": 2, "leaf4": 2,
+}
+EXPECTED_VNIS = {
+    "leaf1": {"10": "L2", "30": "L2", "1000": "L3", "2000": "L3"},
+    "leaf2": {"20": "L2", "40": "L2", "1000": "L3", "2000": "L3"},
+    "leaf3": {"10": "L2", "30": "L2", "1000": "L3", "2000": "L3"},
+    "leaf4": {"20": "L2", "40": "L2", "1000": "L3", "2000": "L3"},
+}
+HOST_IPS = {
+    "hosta1": "10.10.1.2",
+    "hosta3": "10.10.1.3",
+    "hosta2": "10.10.2.2",
+    "hosta4": "10.10.2.3",
+    "hostb1": "10.20.1.2",
+    "hostb3": "10.20.1.3",
+    "hostb2": "10.20.2.2",
+    "hostb4": "10.20.2.3",
+}
+TENANT_HOSTS = {
+    "TenantA": ["hosta1", "hosta2", "hosta3", "hosta4"],
+    "TenantB": ["hostb1", "hostb2", "hostb3", "hostb4"],
+}
+TENANT_PINGS = [
+    (source, destination, HOST_IPS[destination])
+    for hosts in TENANT_HOSTS.values()
+    for source in hosts
+    for destination in hosts
+    if source != destination
+]
+MEASURED_FAILOVER_PINGS = (
+    ("hosta1", "hosta2", "10.10.2.2"),
+    ("hostb1", "hostb2", "10.20.2.2"),
+)
+ISOLATION_PINGS = (
+    ("hosta1", "10.20.1.2"),
+    ("hosta1", "10.20.2.2"),
+    ("hostb1", "10.10.1.2"),
+    ("hostb1", "10.10.2.2"),
+)
+ANYCAST_GATEWAYS = (
+    ("leaf1", "leaf3", "br10", "10.10.1.1/24", "aa:bb:cc:dd:10:01", "hosta1", "hosta3"),
+    ("leaf2", "leaf4", "br20", "10.10.2.1/24", "aa:bb:cc:dd:20:01", "hosta2", "hosta4"),
+    ("leaf1", "leaf3", "br30", "10.20.1.1/24", "aa:bb:cc:dd:30:01", "hostb1", "hostb3"),
+    ("leaf2", "leaf4", "br40", "10.20.2.1/24", "aa:bb:cc:dd:40:01", "hostb2", "hostb4"),
+)
 
 
 def _container(node: str) -> str:
@@ -32,6 +83,10 @@ def _container(node: str) -> str:
 
 def _run(command: list[str], timeout: float = 20) -> subprocess.CompletedProcess[str]:
     return subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+
+
+def _exec(node: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return _run(["docker", "exec", _container(node), *args])
 
 
 def _vtysh(node: str, *commands: str) -> subprocess.CompletedProcess[str]:
@@ -64,46 +119,41 @@ def _ping(source: str, destination: str, count: int = 1) -> bool:
     return result.returncode == 0
 
 
-def _bgp_summary() -> dict[str, Any]:
-    result = _vtysh("leaf1", "show bgp summary json")
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)["l2VpnEvpn"]
+def _all_tenant_pings_ok() -> bool:
+    return all(_ping(source, destination) for source, destination, _ in TENANT_PINGS)
 
 
 def test_ospf_adjacencies_are_full_on_every_router():
-    # Wait first for the underlay; this is also what makes the iBGP loopbacks reachable.
     def all_full() -> bool:
         for router in ROUTERS:
             out = _vtysh(router, "show ip ospf neighbor").stdout
-            full = [line for line in out.splitlines() if "Full/" in line]
-            if len(full) != 2:
+            if out.count("Full/") != EXPECTED_OSPF_NEIGHBORS[router]:
                 return False
         return True
 
-    _wait_until(all_full, "two Full OSPF adjacencies per router", timeout=90)
+    _wait_until(all_full, "expected Full OSPF adjacencies on all six routers", timeout=120)
 
 
 def test_all_evpn_bgp_sessions_are_established():
     def all_established() -> bool:
         for router in ROUTERS:
             out = _vtysh(router, "show bgp summary json")
+            if out.returncode != 0:
+                return False
             data = json.loads(out.stdout)
             peers = data["l2VpnEvpn"]["peers"]
-            if len(peers) != 2 or any(peer["state"] != "Established" for peer in peers.values()):
+            if len(peers) != EXPECTED_EVPN_PEERS[router]:
+                return False
+            if any(peer["state"] != "Established" for peer in peers.values()):
                 return False
         return True
 
-    _wait_until(all_established, "all eight EVPN BGP sessions Established", timeout=90)
+    _wait_until(all_established, "all sixteen EVPN BGP sessions Established", timeout=120)
 
 
-def test_evpn_vni_types_are_present_on_both_leaves():
-    expected = {
-        "leaf1": {"10": "L2", "30": "L2", "1000": "L3", "2000": "L3"},
-        "leaf2": {"20": "L2", "40": "L2", "1000": "L3", "2000": "L3"},
-    }
-
+def test_evpn_vni_types_are_present_on_all_leaves():
     def vni_ready() -> bool:
-        for leaf, wanted in expected.items():
+        for leaf, wanted in EXPECTED_VNIS.items():
             out = _vtysh(leaf, "show evpn vni json")
             if out.returncode != 0:
                 return False
@@ -112,45 +162,61 @@ def test_evpn_vni_types_are_present_on_both_leaves():
                 return False
         return True
 
-    _wait_until(vni_ready, "L2/L3 VNI mapping on both leaves", timeout=60)
+    _wait_until(vni_ready, "L2/L3 VNI mapping on all four leaves", timeout=90)
 
 
-def test_both_tenants_reach_each_other_across_leaves():
-    for source, dest_host, destination in TENANT_PINGS:
-        _wait_until(lambda s=source, d=destination: _ping(s, d), f"{source} -> {destination}", timeout=90)
-        assert _ping(dest_host, destination), f"reverse path {dest_host} -> {destination} failed"
-        gateway = ".".join(destination.split(".")[:3]) + ".1"
-        assert _ping(dest_host, gateway), f"{dest_host} cannot reach its local gateway {gateway}"
+def test_anycast_gateway_ip_and_mac_are_shared_by_paired_leaves():
+    for leaf_a, leaf_b, bridge, cidr, mac, host_a, host_b in ANYCAST_GATEWAYS:
+        for leaf in (leaf_a, leaf_b):
+            addr = _exec(leaf, "ip", "-o", "-4", "addr", "show", "dev", bridge)
+            assert addr.returncode == 0, addr.stderr
+            assert f"inet {cidr}" in addr.stdout, (leaf, bridge, addr.stdout)
+            link = _exec(leaf, "ip", "-o", "link", "show", "dev", bridge)
+            assert link.returncode == 0, link.stderr
+            found = re.search(r"link/ether ([0-9a-f:]+)", link.stdout)
+            assert found and found.group(1) == mac, link.stdout
+        gateway = cidr.split("/")[0]
+        assert _ping(host_a, gateway), f"{host_a} cannot reach anycast gateway {gateway}"
+        assert _ping(host_b, gateway), f"{host_b} cannot reach anycast gateway {gateway}"
+
+
+def test_all_same_tenant_hosts_reach_each_other():
+    _wait_until(_all_tenant_pings_ok, "all 24 directed same-tenant pings across four leaves", timeout=150)
+    assert len(TENANT_PINGS) == 24
 
 
 def test_tenants_are_isolated_from_each_other():
-    _wait_until(lambda: _ping("hosta1", "10.10.2.2"), "tenant A baseline", timeout=60)
+    _wait_until(lambda: _ping("hosta1", "10.10.2.2"), "tenant A baseline", timeout=90)
     for source, destination in ISOLATION_PINGS:
         assert not _ping(source, destination), f"tenant isolation broken: {source} reached {destination}"
 
 
 def test_leaf_uplink_failure_fails_over_to_remaining_spine(record_property):
-    def baseline() -> bool:
-        return all(_ping(source, destination) for source, _, destination in TENANT_PINGS)
+    def measured_baseline() -> bool:
+        return all(_ping(source, destination) for source, _, destination in MEASURED_FAILOVER_PINGS)
 
-    _wait_until(baseline, "both tenants before leaf1:eth1 shutdown", timeout=60)
+    _wait_until(measured_baseline, "both tenants before leaf1:eth1 shutdown", timeout=90)
     shutdown = _vtysh("leaf1", "configure terminal", "interface eth1", "shutdown")
     assert shutdown.returncode == 0, shutdown.stderr
     started = time.monotonic()
     try:
-        _wait_until(baseline, "both tenants to use leaf1 -> spine2 after leaf1:eth1 shutdown", timeout=45, interval=0.25)
+        _wait_until(measured_baseline, "both tenants to use leaf1 -> spine2 after shutdown", timeout=45, interval=0.25)
         elapsed = time.monotonic() - started
         print(f"\nObserved leaf-uplink failover time: {elapsed:.2f}s")
         record_property("observed_leaf_uplink_failover_seconds", f"{elapsed:.2f}")
         out = _vtysh("leaf1", "show ip ospf neighbor").stdout
         assert "172.29.1.1" not in out, "OSPF neighbour spine1 should be gone after shutdown"
+        _wait_until(_all_tenant_pings_ok, "all tenants during leaf1 uplink failure", timeout=45)
     finally:
         _vtysh("leaf1", "configure terminal", "interface eth1", "no shutdown")
 
-    _wait_until(baseline, "both tenants after restoring leaf1:eth1", timeout=90)
+    _wait_until(_all_tenant_pings_ok, "all tenants after restoring leaf1:eth1", timeout=120)
 
-    def ospf_recovered() -> bool:
-        out = _vtysh("leaf1", "show ip ospf neighbor").stdout
-        return "172.29.1.1" in out and "172.29.1.2" in out and out.count("Full/") == 2
+    def recovered() -> bool:
+        for router, wanted in EXPECTED_OSPF_NEIGHBORS.items():
+            out = _vtysh(router, "show ip ospf neighbor").stdout
+            if out.count("Full/") != wanted:
+                return False
+        return True
 
-    _wait_until(ospf_recovered, "OSPF recovery on leaf1", timeout=90)
+    _wait_until(recovered, "full OSPF recovery on all six routers", timeout=120)

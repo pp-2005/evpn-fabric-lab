@@ -2,69 +2,75 @@
 
 ## Goal
 
-Take the OSPF/eBGP knowledge from NetOps Lab into data-center networking: a multi-tenant spine–leaf fabric where endpoint subnets live in VXLAN, and EVPN carries MAC/IP and prefix reachability.
+Take the OSPF/eBGP knowledge from NetOps Lab into data-center networking: a multi-tenant spine–leaf fabric where endpoint subnets live in VXLAN and EVPN carries MAC/IP and prefix reachability.
 
-## This milestone (live-verified)
+## Milestone 2 (live-verified)
 
 - **2 spines:** spine1 (router-id 172.29.1.1), spine2 (172.29.1.2)
-- **2 leaves:** leaf1 (172.29.1.3, VTEP 172.30.1.3), leaf2 (172.29.1.4, VTEP 172.30.1.4)
-- **4 hosts:** hosta1/hostb1 on leaf1; hosta2/hostb2 on leaf2
+- **4 leaves:** leaf1 (172.29.1.3, VTEP 172.30.1.3), leaf2 (172.29.1.4, VTEP 172.30.1.4), leaf3 (172.29.1.5, VTEP 172.30.1.5), leaf4 (172.29.1.6, VTEP 172.30.1.6)
+- **8 hosts:** two per leaf (one per tenant)
 - **2 tenants:** TenantA (VRF table 100, L3 VNI 1000); TenantB (VRF table 200, L3 VNI 2000)
+- **Shared anycast gateways:** each VLAN/subnet exists on two leaves with the same SVI IP and MAC
 
-## Address plan
+## Underlay address plan (all links /31)
 
-### Underlay (/31 links)
-
-| Link | Endpoint A | Endpoint B |
+| Link | Leaf endpoint | Spine endpoint |
 |---|---|---|
 | leaf1–spine1 | leaf1 eth1 172.16.1.1/31 | spine1 eth1 172.16.1.0/31 |
 | leaf2–spine1 | leaf2 eth1 172.16.1.3/31 | spine1 eth2 172.16.1.2/31 |
+| leaf3–spine1 | leaf3 eth1 172.16.1.5/31 | spine1 eth3 172.16.1.4/31 |
+| leaf4–spine1 | leaf4 eth1 172.16.1.7/31 | spine1 eth4 172.16.1.6/31 |
 | leaf1–spine2 | leaf1 eth2 172.16.1.9/31 | spine2 eth1 172.16.1.8/31 |
 | leaf2–spine2 | leaf2 eth2 172.16.1.11/31 | spine2 eth2 172.16.1.10/31 |
+| leaf3–spine2 | leaf3 eth2 172.16.1.13/31 | spine2 eth3 172.16.1.12/31 |
+| leaf4–spine2 | leaf4 eth2 172.16.1.15/31 | spine2 eth4 172.16.1.14/31 |
 
-OSPF area 0 covers 172.16.1.0/24 plus each router's /32 loopbacks (and each leaf's VTEP loopback). All underlay links are point-to-point; OSPF installs two equal-cost paths between leaves.
+OSPF area 0 covers 172.16.1.0/24 plus each router's /32 loopback and each leaf's VTEP loopback. All links are point-to-point. Each leaf has two equal-cost paths via spine1 and spine2.
 
-### Overlay and tenants
+Router loopbacks: spine1 .1, spine2 .2, leaf1 .3, leaf2 .4, leaf3 .5, leaf4 .6 in 172.29.1.0/32. VTEP loopbacks: leaf1 172.30.1.3, leaf2 172.30.1.4, leaf3 172.30.1.5, leaf4 172.30.1.6.
 
-| Tenant | VRF table | L3 VNI | Route target | Local subnet (leaf) | Host | Gateway / SVI |
-|---|---|---|---|---|---|---|
-| TenantA | 100 | 1000 | 65000:1000 | 10.10.1.0/24 (leaf1, VNI 10) | hosta1 10.10.1.2/24 | 10.10.1.1 on br10 |
-| TenantA | 100 | 1000 | 65000:1000 | 10.10.2.0/24 (leaf2, VNI 20) | hosta2 10.10.2.2/24 | 10.10.2.1 on br20 |
-| TenantB | 200 | 2000 | 65000:2000 | 10.20.1.0/24 (leaf1, VNI 30) | hostb1 10.20.1.2/24 | 10.20.1.1 on br30 |
-| TenantB | 200 | 2000 | 65000:2000 | 10.20.2.0/24 (leaf2, VNI 40) | hostb2 10.20.2.2/24 | 10.20.2.1 on br40 |
+## Tenants, VLANs and anycast gateways
 
-L2 VNI route targets are `65000:<vni>`; L3 VNI route targets are `65000:<l3vni>`. Router IDs give unique RDs for each leaf.
+| Tenant | VRF table | L3 VNI | Rt | VLAN / L2 VNI | Subnet | Anycast gateway (IP / MAC) | Leaf pair | Hosts |
+|---|---|---|---|---|---|---|---|---|
+| TenantA | 100 | 1000 | 65000:1000 | 10 / 10 | 10.10.1.0/24 | 10.10.1.1 / aa:bb:cc:dd:10:01 | leaf1, leaf3 | hosta1 .2, hosta3 .3 |
+| TenantA | 100 | 1000 | 65000:1000 | 20 / 20 | 10.10.2.0/24 | 10.10.2.1 / aa:bb:cc:dd:20:01 | leaf2, leaf4 | hosta2 .2, hosta4 .3 |
+| TenantB | 200 | 2000 | 65000:2000 | 30 / 30 | 10.20.1.0/24 | 10.20.1.1 / aa:bb:cc:dd:30:01 | leaf1, leaf3 | hostb1 .2, hostb3 .3 |
+| TenantB | 200 | 2000 | 65000:2000 | 40 / 40 | 10.20.2.0/24 | 10.20.2.1 / aa:bb:cc:dd:40:01 | leaf2, leaf4 | hostb2 .2, hostb4 .3 |
+
+L2 VNI route targets are `65000:<vni>`. Each leaf has both tenant VRFs and both L3VNIs; it only creates the two local L2 VNIs listed for it above.
 
 ## Control plane
 
-- **Underlay:** OSPF point-to-point on all leaf–spine links; leaf and VTEP loopbacks are advertised with `ip ospf passive`.
-- **BGP overlay:** all routers use AS 65000. Each leaf peers with both spines over loopback (`update-source lo`, internal peer group OVERLAY). Spines are EVPN route reflectors (`neighbor OVERLAY route-reflector-client` under `address-family l2vpn evpn`).
-- **EVPN:** leaves run `advertise-all-vni`. Type-2 MAC/IP and Type-3 IMET routes are learned for local L2VNIs. Each tenant VRF runs `router bgp 65000 vrf <name>` with `address-family ipv4 unicast` + `redistribute connected` inside the VRF, then `address-family l2vpn evpn` + `advertise ipv4 unicast` + `advertise-pip` to export a Type-5 prefix route with the tenant L3VNI.
-- **Symmetric IRB:** ingress leaf routes in the tenant VRF to the remote subnet via EVPN; the packet is VXLAN-encapsulated with the L3VNI. The egress leaf decapsulates into the same tenant VRF and forwards out the local SVI's host port. Both leaves know both tenant L3VNIs. This milestone uses one leaf per subnet; the gateway is local to the leaf owning the subnet.
+- **Underlay:** OSPF point-to-point on all eight leaf–spine links; router and VTEP loopbacks are advertised with `ip ospf passive` and the summary `172.16.1.0/24`.
+- **BGP overlay:** all routers use AS 65000. Each leaf peers with both spines over loopback (`update-source lo`, internal peer group OVERLAY), giving 16 directed EVPN sessions in total. Spines are EVPN route reflectors (`neighbor OVERLAY route-reflector-client` under `address-family l2vpn evpn`).
+- **EVPN:** `advertise-all-vni` exports local L2 VNIs. Each tenant VRF has `router bgp 65000 vrf <name>`, `redistribute connected` in IPv4 unicast, then `advertise ipv4 unicast` + `advertise-pip` in EVPN to export Type-5 prefix routes with the tenant L3VNI. Type-2 MAC/IP and Type-3 IMET routes are also present.
+- **Symmetric IRB:** the ingress leaf routes in the tenant VRF; traffic to a remote tenant subnet is encapsulated with that tenant's L3VNI. The egress leaf decapsulates into the same VRF and forwards out its local SVI/host port.
+- **Anycast gateway:** for each VLAN pair, both leaves configure the same SVI IP and MAC on the bridge. Each host uses that gateway. The same VNI and same subnet are advertised by two leaves; the live test checks IP/MAC equality and that both leaves answer gateway pings.
 
 ## Linux data plane (per leaf)
 
-Created by the generated bootstrap script before/with FRR startup:
+Created by the generated bootstrap script around FRR startup:
 
-- `lo1` dummy: VTEP source (172.30.1.3 / 172.30.1.4).
-- `TenantA` and `TenantB` Linux VRFs (tables 100 / 200).
+- `lo1` dummy: VTEP source (172.30.1.x).
+- `TenantA` and `TenantB` Linux VRFs (tables 100 / 200) on every leaf.
 - For each local service: a bridge `brX` (also the SVI with gateway IP), a VXLAN device `vniX` with `nolearning` and local VTEP, host port attached to the bridge, VXLAN neighbour suppression enabled.
 - A per-tenant L3VNI VXLAN device `vni1000`/`vni2000` attached to a shim bridge `br1000`/`br2000` enslaved to the VRF.
-- Hosts get their tenant IP and default route via their local SVI.
+- Hosts get their tenant IP and default route via their local anycast SVI.
 
-### Example packet walk: hosta1 (leaf1) → hosta2 (leaf2)
+## Example packet walks
 
-1. hosta1 sends to its default gateway 10.10.1.1 (br10 on leaf1). Leaf1 looks up in VRF TenantA/table 100.
-2. The route to 10.10.2.0/24 is an EVPN Type-5 route whose next hop is leaf2's VTEP 172.30.1.4 and whose VNI is 1000.
-3. Leaf1 encapsulates with VXLAN VNI 1000 toward 172.30.1.4 over the equal-cost OSPF underlay (spine1 or spine2).
-4. Leaf2 decapsulates VNI 1000 into TenantA and forwards to hosta2 through br20/eth3.
-5. Return traffic uses 10.10.1.0/24's Type-5 route on leaf2 and VNI 1000 back to leaf1.
+**Same subnet, different leaves** — hosta1 (leaf1) → hosta3 (leaf3, both 10.10.1.0/24): leaf1 bridges toward the local br10 SVI, learns hosta3's MAC/IP via EVPN Type-2 and sends the frame in VXLAN VNI 10 to leaf3. No L3VNI is used.
+
+**Different subnet, different leaves** — hosta1 (leaf1) → hosta2 (leaf2, 10.10.2.0/24): leaf1 looks up its TenantA VRF and uses an EVPN Type-5 route for 10.10.2.0/24, encapsulated with L3VNI 1000 toward a leaf advertising that subnet. The egress leaf decapsulates into TenantA and forwards to hosta2. Return traffic mirrors this.
+
+**Anycast gateway** — because leaf1 and leaf3 both own 10.10.1.1 with the same MAC, a host's gateway is always local regardless of which of the two leaves it attaches to.
 
 ## Failure model
 
-The live test shuts `leaf1:eth1` (uplink to spine1) with vtysh. OSPF removes the affected adjacency; the remaining leaf1–spine2–leaf2 path carries both tenants' traffic. The test waits for both pings to succeed (0.25 s polling), records the elapsed time, then issues `no shutdown` and waits for both OSPF adjacencies on leaf1 to return. Primary/backup symmetry: leaf1 has a second equal-cost path because of its second uplink.
+The live test shuts `leaf1:eth1` (uplink to spine1) with vtysh. OSPF removes the affected adjacencies; the remaining leaf1–spine2 paths carry both tenants' traffic. The test waits for two representative tenant pings to succeed, records the elapsed time (0.78 s in this run, 0.25 s polling), verifies all 24 same-tenant pings during failure, then issues `no shutdown` and waits for both ping and OSPF recovery.
 
-Scope limits: no EVPN multihoming, no distributed anycast gateway across multiple leaves, no BFD, no external fabric border, no traffic generator. Those stay in the roadmap until implemented and measured.
+Scope limits (not yet implemented): no EVPN multihoming/ESI or dual-homed hosts, no BFD, no spine failure test, no external border/Internet edge, no traffic generator.
 
 ## References
 

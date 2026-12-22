@@ -10,8 +10,11 @@ from evpnlab.render import render_all
 def test_topology_has_expected_nodes_and_links(rendered):
     topology = yaml.safe_load((rendered / "evpn-fabric.clab.yml").read_text())
     nodes = topology["topology"]["nodes"]
-    assert set(nodes) == {"spine1", "spine2", "leaf1", "leaf2", "hosta1", "hosta2", "hostb1", "hostb2"}
-    assert len(topology["topology"]["links"]) == 8
+    assert set(nodes) == {
+        "spine1", "spine2", "leaf1", "leaf2", "leaf3", "leaf4",
+        "hosta1", "hosta2", "hosta3", "hosta4", "hostb1", "hostb2", "hostb3", "hostb4",
+    }
+    assert len(topology["topology"]["links"]) == 16
     assert all(node["kind"] == "linux" for node in nodes.values())
 
 
@@ -71,3 +74,19 @@ def test_render_is_deterministic(inventory, tmp_path):
     assert files
     for rel in files:
         assert (first / rel).read_bytes() == (second / rel).read_bytes()
+
+
+def test_anycast_gateway_service_is_shared_by_paired_leaves(inventory):
+    by_vni = {}
+    for leaf_name, leaf in inventory["leaves"].items():
+        for service in leaf["services"]:
+            by_vni.setdefault(service["vni"], []).append((leaf_name, service))
+    for vni in (10, 20, 30, 40):
+        occurrences = by_vni[vni]
+        assert len(occurrences) == 2
+        first = occurrences[0][1]
+        for _, other in occurrences[1:]:
+            assert other["name"] == first["name"]
+            assert other["tenant"] == first["tenant"]
+            assert other["ipv4"] == first["ipv4"]
+            assert other["mac"] == first["mac"]
