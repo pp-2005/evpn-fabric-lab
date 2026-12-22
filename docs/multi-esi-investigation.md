@@ -1,0 +1,27 @@
+# Multi-ESI investigation (not adopted)
+
+Date: 2026-12-22. The verified project on main remains Milestone 6 with **one ESI** (dual1). This note records the experiments adding a second dual-homed host + second ESI; none produced stable routed traffic.
+
+## Target
+
+A second host dual2 (LACP across two leaves, new ESI id 2, sys-mac aa:aa:39:00:00:02, LACP system MAC aa:aa:aa:aa:aa:02). Same per-leaf bond pattern as dual1; only the ESI/Ethernet Segment differs.
+
+## Attempts and observations
+
+| Attempt | LACP / ESI control plane | Data plane |
+|---|---|---|
+| dual2 on VLAN10, leaf1 + leaf3, es-df-pref 101 | both ESIs up; host LACP aggregator up | dual1 -> 10.10.2.2 fails; dual2 -> 10.10.2.2 passes; MAC flags for dual1 change from peer-active to NX |
+| dual2 on TenantB VLAN30, leaf1 + leaf3 | both ESIs up | both dual hosts failed cross-subnet (with df-pref 101); after df-pref 102 TenantB passed but TenantA (including hosta1) failed |
+| dual2 on VLAN20, leaf2 + leaf4 (different leaf pair) | both ESIs up | dual2 worked, but hosta1/hosta3/dual1 -> hosta2 (10.10.2.2) failed |
+| Same pair, dual2 df-preference mirrored per leaf (leaf1 100, leaf3 101) | DF roles split (leaf1 DF for ESI1, leaf3 DF for ESI2) | all TenantA cross-subnet pings failed, including single-homed hosta1 |
+| The above with Linux neigh_suppress off | ESIs and LACP still up | results flapped between runs: after 45 s TenantA passed / TenantB failed; after another 30 s dual1 and TenantB failed again (flags NPI/NX reappeared) |
+
+In every attempt OSPF adjacencies stayed Full, EVPN BGP sessions stayed Established, and both ESIs were reported `state up` with local + remote flags. Only the Linux forwarding path for routed subtraffic became inconsistent. Simple MD5 conflicts were ruled out: ESI ids, sys-macs, LACP system MACs, leaf bonds and host IPs were distinct.
+
+## Similar upstream report
+
+FRR issue **#13934** ("FRR EVPN Multihoming MAC-IP sync issue : Neighbor entries never become REACHABLE") describes two Ethernet Segments on the same leaf pair with a shared anycast SVI: neighbor entries get peer-active/local-inactive and never become REACHABLE. The issue was closed stale without a recorded fix. Our flags N (sync-neighs), I (local-inactive), P (peer-active), X (peer-proxy) resemble that state.
+
+## Decision
+
+Keep the Milestone 6 single-ESI topology as the verified baseline. Do not claim multi-ESI. Possible future work: reduce to a pure L2 multihoming lab (no shared anycast SVI) for a bug isolation test, test a non-anycast central gateway, or try a newer FRR build.

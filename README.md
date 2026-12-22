@@ -160,6 +160,7 @@ docs/design.md                    architecture, address plan, VLAN/VNI table, pa
 docs/topology.svg                 exported topology diagram (spines, leaves, hosts, LACP, anycast)
 docs/verification.md              actual measured run
 docs/test-matrix.md               expanded 102-case test matrix
+docs/multi-esi-investigation.md   failed multi-ESI attempts and evidence
 docs/demo.md                      2–3 minute recording script
 ```
 
@@ -176,7 +177,7 @@ docs/demo.md                      2–3 minute recording script
 
 1. Capture before/after failure screenshots and record the 2–3 minute demo video using [docs/demo.md](docs/demo.md).
 2. GitHub push — not done yet; the local repo has no remote, and there is no `evpn-fabric-lab` repo or GitHub login available yet.
-3. Optional next engineering step: a second Ethernet Segment or dual-homed TenantB host (a multi-ESI trial was reverted after inconsistent cross-subnet forwarding), BFD, or an external border.
+3. Optional next engineering step: debug multi-ESI. Two ESIs were trialled and reverted after inconsistent routed forwarding — see [docs/multi-esi-investigation.md](docs/multi-esi-investigation.md); BFD/external border remain other options.
 
 ## Related work
 
