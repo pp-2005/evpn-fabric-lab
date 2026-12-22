@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+from evpnlab.render import render_all
+
+
+def test_topology_has_expected_nodes_and_links(rendered):
+    topology = yaml.safe_load((rendered / "evpn-fabric.clab.yml").read_text())
+    nodes = topology["topology"]["nodes"]
+    assert set(nodes) == {"spine1", "spine2", "leaf1", "leaf2", "hosta1", "hosta2", "hostb1", "hostb2"}
+    assert len(topology["topology"]["links"]) == 8
+    assert all(node["kind"] == "linux" for node in nodes.values())
+
+
+def test_topology_bind_sources_exist(rendered):
+    topology = yaml.safe_load((rendered / "evpn-fabric.clab.yml").read_text())
+    for node in topology["topology"]["nodes"].values():
+        for bind in node["binds"]:
+            source = bind.split(":", 1)[0]
+            assert (rendered / source).is_file(), source
+
+
+def test_spine_is_route_reflector_and_learns_leaf_peers(rendered):
+    conf = (rendered / "nodes" / "spine1" / "frr.conf").read_text()
+    assert "neighbor OVERLAY route-reflector-client" in conf
+    assert "neighbor 172.29.1.3 peer-group OVERLAY" in conf
+    assert "neighbor 172.29.1.4 peer-group OVERLAY" in conf
+    assert "interface lo1" not in conf
+
+
+def test_leaf_has_evpn_vnis_and_symmetric_irb(rendered):
+    conf = (rendered / "nodes" / "leaf1" / "frr.conf").read_text()
+    assert "vni 10" in conf
+    assert "vni 30" in conf
+    assert "advertise-all-vni" in conf
+    assert "vrf TenantA\n vni 1000" in conf
+    assert "router bgp 65000 vrf TenantA" in conf
+    assert "advertise ipv4 unicast" in conf
+    assert "route-target export 65000:1000" in conf
+    assert "network 172.30.1.3/32 area 0.0.0.0" in conf
+    assert "neighbor OVERLAY route-reflector-client" not in conf
+
+
+def test_leaf_bootstrap_builds_vxlan_and_vrf_data_plane(rendered):
+    script = (rendered / "nodes" / "leaf1" / "bootstrap.sh").read_text()
+    assert "ip link add TenantA type vrf table 100" in script
+    assert "ip link add TenantB type vrf table 200" in script
+    assert "type vxlan id 10 local 172.30.1.3 dstport 4789 nolearning" in script
+    assert "ip link add name vni10 type vxlan" in script
+    assert "ip link set dev eth3 master br10" in script
+    assert "ip link set dev eth4 master br30" in script
+    assert "type vxlan id 1000 local 172.30.1.3" in script
+    assert "ip link set dev br1000 master TenantA" in script
+
+
+def test_host_bootstrap_configures_data_address_and_default_route(rendered):
+    script = (rendered / "nodes" / "hosta1" / "bootstrap.sh").read_text()
+    assert "ip addr add 10.10.1.2/24 dev eth1" in script
+    assert "ip route add default via 10.10.1.1" in script
+
+
+def test_render_is_deterministic(inventory, tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    render_all(inventory, first)
+    render_all(inventory, second)
+    files = sorted(p.relative_to(first) for p in first.rglob("*") if p.is_file())
+    assert files
+    for rel in files:
+        assert (first / rel).read_bytes() == (second / rel).read_bytes()

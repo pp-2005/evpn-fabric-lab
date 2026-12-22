@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+ip addr add {{ ipv4 }} dev {{ interface }}
+ip link set dev {{ interface }} up
+ip route del default 2>/dev/null || true
+ip route add default via {{ gateway }}

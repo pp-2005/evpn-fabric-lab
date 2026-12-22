@@ -1,0 +1,245 @@
+"""Inventory loading and validation for the EVPN/VXLAN fabric."""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+IFNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
+MAC_RE = re.compile(r"^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
+
+
+class InventoryError(ValueError):
+    """Raised when the inventory fails validation."""
+
+
+def load_inventory(path: Path | str) -> dict[str, Any]:
+    path = Path(path)
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise InventoryError(f"Inventory not found: {path}") from exc
+    except yaml.YAMLError as exc:
+        raise InventoryError(f"Invalid YAML in {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise InventoryError("Inventory root must be a mapping")
+    errors = validate_inventory(data)
+    if errors:
+        raise InventoryError("\n".join(errors))
+    return data
+
+
+def _ipv4(value: Any, label: str, errors: list[str], *, prefix: int | None = None):
+    try:
+        iface = ipaddress.ip_interface(str(value))
+    except ValueError:
+        errors.append(f"{label}: invalid IPv4 interface '{value}'")
+        return None
+    if iface.version != 4:
+        errors.append(f"{label}: an IPv4 address is required, got '{value}'")
+        return None
+    if prefix is not None and iface.network.prefixlen != prefix:
+        errors.append(f"{label}: expected /{prefix}, got {iface.with_prefixlen}")
+        return None
+    return iface
+
+
+def _address(value: Any, label: str, errors: list[str]):
+    try:
+        addr = ipaddress.ip_address(str(value))
+    except ValueError:
+        errors.append(f"{label}: invalid IPv4 address '{value}'")
+        return None
+    if addr.version != 4:
+        errors.append(f"{label}: an IPv4 address is required, got '{value}'")
+        return None
+    return addr
+
+
+def validate_inventory(data: dict[str, Any]) -> list[str]:
+    """Return a list of human-readable validation errors (empty means valid)."""
+    errors: list[str] = []
+    if not isinstance(data, dict):
+        return ["inventory root must be a mapping"]
+
+    for key in ("lab", "routing", "spines", "leaves", "tenants", "hosts"):
+        if key not in data or not isinstance(data[key], dict) or not data[key]:
+            errors.append(f"'{key}' must be a non-empty mapping")
+    if errors:
+        return errors
+
+    lab = data["lab"]
+    if not isinstance(lab.get("name"), str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", lab.get("name", "")):
+        errors.append("lab.name must be lowercase letters, digits and hyphens")
+    for key in ("frr_image", "host_image"):
+        if not isinstance(lab.get(key), str) or not lab.get(key):
+            errors.append(f"lab.{key} must be a string")
+    mgmt = lab.get("mgmt") or {}
+    if not isinstance(mgmt.get("network"), str) or not mgmt.get("network"):
+        errors.append("lab.mgmt.network is required")
+    mgmt_net = _ipv4(mgmt.get("ipv4_subnet", ""), "lab.mgmt.ipv4_subnet", errors)
+    if mgmt_net and mgmt_net.network.prefixlen == 32:
+        errors.append("lab.mgmt.ipv4_subnet must have a usable prefix")
+
+    routing = data["routing"]
+    if not isinstance(routing.get("asn"), int) or routing["asn"] <= 0:
+        errors.append("routing.asn must be a positive integer")
+    if not isinstance(routing.get("ospf_area"), str):
+        errors.append("routing.ospf_area must be a string")
+    underlay = _ipv4(routing.get("underlay_summary", ""), "routing.underlay_summary", errors)
+    if underlay and underlay.network.prefixlen > 30:
+        errors.append("routing.underlay_summary must contain point-to-point links")
+
+    spines, leaves, tenants, hosts = data["spines"], data["leaves"], data["tenants"], data["hosts"]
+
+    # Tenants: unique L3 VNIs and VRF tables.
+    tenant_l3: dict[str, int] = {}
+    tenant_tables: set[int] = set()
+    for tname, t in tenants.items():
+        if not IFNAME_RE.fullmatch(tname):
+            errors.append(f"tenant '{tname}': invalid Linux VRF interface name")
+        vni, table = t.get("l3_vni"), t.get("vrf_table")
+        if not isinstance(vni, int) or not (1 <= vni <= 16777215):
+            errors.append(f"tenant {tname}: l3_vni must be 1..16777215")
+        elif vni in tenant_l3.values():
+            errors.append(f"tenant {tname}: duplicate l3_vni {vni}")
+        else:
+            tenant_l3[tname] = vni
+        if not isinstance(table, int) or not (1 <= table <= 4294967295):
+            errors.append(f"tenant {tname}: vrf_table must be a positive integer")
+        elif table in tenant_tables:
+            errors.append(f"tenant {tname}: duplicate vrf_table {table}")
+        else:
+            tenant_tables.add(table)
+
+    # Routers: loopbacks, IDs, interface names and address validity.
+    router_ids: dict[str, str] = {}
+    vteps: set[str] = set()
+    for role, routers in (("spine", spines), ("leaf", leaves)):
+        for name, spec in routers.items():
+            if not IFNAME_RE.fullmatch(name):
+                errors.append(f"{role} '{name}': invalid hostname")
+            loop = _ipv4(spec.get("loopback", ""), f"{name}.loopback", errors, prefix=32)
+            rid = _address(spec.get("router_id", ""), f"{name}.router_id", errors)
+            if loop and rid and loop.ip != rid:
+                errors.append(f"{name}: router_id must equal its loopback IP")
+            if rid:
+                if str(rid) in router_ids:
+                    errors.append(f"{name}: duplicate router_id {rid}")
+                router_ids[name] = str(rid)
+            if role == "leaf":
+                vtep = _ipv4(spec.get("vtep_loopback", ""), f"{name}.vtep_loopback", errors, prefix=32)
+                if vtep:
+                    if str(vtep.ip) in vteps:
+                        errors.append(f"{name}: duplicate vtep loopback {vtep.ip}")
+                    vteps.add(str(vtep.ip))
+            interfaces = spec.get("interfaces")
+            if not isinstance(interfaces, dict) or not interfaces:
+                errors.append(f"{name}: interfaces must be a non-empty mapping")
+                continue
+            for ifname, iface in interfaces.items():
+                if not IFNAME_RE.fullmatch(ifname):
+                    errors.append(f"{name}: invalid interface name '{ifname}'")
+                if not isinstance(iface, dict):
+                    errors.append(f"{name}.{ifname}: interface must be a mapping")
+                    continue
+                addr = _ipv4(iface.get("address", ""), f"{name}.{ifname}.address", errors, prefix=31)
+                if addr and underlay and addr.ip not in underlay.network:
+                    errors.append(f"{name}.{ifname}: address {addr} is outside underlay_summary")
+                for k in ("peer", "peer_interface"):
+                    if not isinstance(iface.get(k), str) or not iface.get(k):
+                        errors.append(f"{name}.{ifname}.{k} is required")
+
+    # Every underlay link must be reciprocal.
+    for name, spec in {**spines, **leaves}.items():
+        for ifname, iface in (spec.get("interfaces") or {}).items():
+            peer, peer_if = iface.get("peer"), iface.get("peer_interface")
+            peers = spines if peer in spines else leaves if peer in leaves else {}
+            other = (peers.get(peer) or {}).get("interfaces", {}).get(peer_if)
+            if not isinstance(other, dict):
+                errors.append(f"{name}:{ifname}: peer {peer}:{peer_if} not found")
+                continue
+            if other.get("peer") != name or other.get("peer_interface") != ifname:
+                errors.append(f"{name}:{ifname}: peer definition is not reciprocal")
+            a = _ipv4(iface.get("address", ""), f"{name}.{ifname}.address", [])
+            b = _ipv4(other.get("address", ""), f"{peer}.{peer_if}.address", [])
+            if a and b and a.network != b.network:
+                errors.append(f"{name}:{ifname}: peer {peer}:{peer_if} is not in the same /31")
+            if a and b and a.ip == b.ip:
+                errors.append(f"{name}:{ifname}: peer uses the same address as {peer}:{peer_if}")
+            if name not in leaves and peer not in spines:
+                pass
+    # Host links use leaf ports that must not be underlay interfaces.
+    used_host_ports: set[tuple[str, str]] = set()
+    used_vnis: dict[int, str] = dict(tenant_l3)
+    used_hosts: set[str] = set()
+    for lname, leaf in leaves.items():
+        services = leaf.get("services")
+        if not isinstance(services, list) or not services:
+            errors.append(f"{lname}: services must be a non-empty list")
+            continue
+        for idx, svc in enumerate(services):
+            label = f"{lname}.services[{idx}]"
+            if not isinstance(svc, dict):
+                errors.append(f"{label}: service must be a mapping")
+                continue
+            bridge = svc.get("name")
+            if not isinstance(bridge, str) or not IFNAME_RE.fullmatch(bridge):
+                errors.append(f"{label}: invalid bridge name")
+            tenant = svc.get("tenant")
+            if tenant not in tenants:
+                errors.append(f"{label}: unknown tenant {tenant!r}")
+            vni = svc.get("vni")
+            if not isinstance(vni, int) or not (1 <= vni <= 16777215):
+                errors.append(f"{label}: vni must be 1..16777215")
+            elif vni in used_vnis:
+                errors.append(f"{label}: vni {vni} already used by {used_vnis[vni]}")
+            else:
+                used_vnis[vni] = f"{lname}/{bridge}"
+            vlan = svc.get("vlan")
+            if not isinstance(vlan, int) or not (1 <= vlan <= 4094):
+                errors.append(f"{label}: vlan must be 1..4094")
+            svi = _ipv4(svc.get("ipv4", ""), f"{label}.ipv4", errors)
+            if not isinstance(svc.get("mac"), str) or not MAC_RE.fullmatch(svc.get("mac", "")):
+                errors.append(f"{label}: mac must be aa:bb:cc:dd:ee:ff")
+            host = svc.get("host")
+            if host not in hosts:
+                errors.append(f"{label}: unknown host {host!r}")
+                continue
+            hs = hosts[host]
+            if hs.get("leaf") != lname:
+                errors.append(f"{label}: host {host} belongs to {hs.get('leaf')}, not {lname}")
+            if hs.get("tenant") != tenant:
+                errors.append(f"{label}: host {host} is in tenant {hs.get('tenant')}, not {tenant}")
+            if hs.get("vlan") != vlan:
+                errors.append(f"{label}: host {host} uses VLAN {hs.get('vlan')}, not {vlan}")
+            host_if = hs.get("leaf_interface")
+            if host_if in (leaf.get("interfaces") or {}):
+                errors.append(f"{label}: leaf port {host_if} is already an underlay interface")
+            if (lname, host_if) in used_host_ports:
+                errors.append(f"{label}: leaf port {host_if} is already attached to another host")
+            used_host_ports.add((lname, host_if))
+            host_ip = _ipv4(hs.get("ipv4", ""), f"{host}.ipv4", errors)
+            if svi and host_ip:
+                if host_ip.network != svi.network:
+                    errors.append(f"{label}: host {host} IP {host_ip} is outside SVI subnet {svi.network}")
+                if host_ip.ip == svi.ip:
+                    errors.append(f"{label}: host {host} reuses the gateway address")
+                if not isinstance(hs.get("gateway"), str) or hs["gateway"] != str(svi.ip):
+                    errors.append(f"{label}: host {host} gateway must be {svi.ip}")
+            used_hosts.add(host)
+    for host in hosts:
+        if host not in used_hosts:
+            errors.append(f"host {host}: not referenced by any leaf service")
+        hs = hosts[host]
+        if hs.get("leaf") not in leaves:
+            errors.append(f"host {host}: unknown leaf {hs.get('leaf')!r}")
+        if not IFNAME_RE.fullmatch(str(hs.get("interface", ""))):
+            errors.append(f"host {host}: invalid interface name")
+        _ipv4(hs.get("ipv4", ""), f"host {host}.ipv4", errors)
+
+    return errors

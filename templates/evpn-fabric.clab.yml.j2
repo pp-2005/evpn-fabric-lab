@@ -1,0 +1,24 @@
+name: {{ lab.name }}
+mgmt:
+  network: {{ lab.mgmt.network }}
+  ipv4-subnet: {{ lab.mgmt.ipv4_subnet }}
+
+topology:
+  nodes:
+{% for node in nodes %}
+    {{ node.name }}:
+      kind: linux
+      image: {{ node.image }}
+      binds:
+{% for bind in node.binds %}
+        - {{ bind }}
+{% endfor %}
+      exec:
+{% for cmd in node.exec %}
+        - {{ cmd }}
+{% endfor %}
+{% endfor %}
+  links:
+{% for link in links %}
+    - endpoints: ["{{ link[0] }}", "{{ link[1] }}"]
+{% endfor %}

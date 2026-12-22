@@ -1,0 +1,94 @@
+frr defaults traditional
+hostname {{ hostname }}
+no ipv6 forwarding
+!
+{% for tenant in tenants %}
+vrf {{ tenant.name }}
+ vni {{ tenant.l3_vni }}
+exit-vrf
+!
+{% endfor %}
+{% for service in services %}
+interface {{ service.bridge }}
+ description {{ service.tenant }} VLAN {{ service.vlan }} bridge / VNI {{ service.vni }}
+ ip address {{ service.ipv4 }}
+exit
+!
+{% endfor %}
+{% for iface in interfaces %}
+interface {{ iface.name }}
+ description {{ iface.description }}
+ ip address {{ iface.address }}
+ ip ospf network point-to-point
+exit
+!
+{% endfor %}
+{% for port in host_ports %}
+interface {{ port.name }}
+ description to {{ port.host }} ({{ port.tenant }} VLAN {{ port.vlan }})
+exit
+!
+{% endfor %}
+interface lo
+ ip address {{ loopback }}
+ ip ospf passive
+exit
+!
+interface lo1
+ description VTEP loopback
+ ip address {{ vtep_loopback }}
+ ip ospf passive
+exit
+!
+router bgp {{ asn }}
+ bgp router-id {{ router_id }}
+ bgp log-neighbor-changes
+ no bgp ebgp-requires-policy
+ no bgp default ipv4-unicast
+ bgp bestpath as-path multipath-relax
+ neighbor OVERLAY peer-group
+ neighbor OVERLAY remote-as internal
+ neighbor OVERLAY update-source lo
+{% for peer in overlay_peers %}
+ neighbor {{ peer.router_id }} peer-group OVERLAY
+ neighbor {{ peer.router_id }} description {{ peer.name }}
+{% endfor %}
+ !
+ address-family l2vpn evpn
+  neighbor OVERLAY activate
+  advertise-all-vni
+{% for service in services %}
+  vni {{ service.vni }}
+   rd {{ service.rd }}
+   route-target import {{ service.rt }}
+   route-target export {{ service.rt }}
+  exit-vni
+{% endfor %}
+ exit-address-family
+exit
+!
+{% for tenant in tenants %}
+router bgp {{ asn }} vrf {{ tenant.name }}
+ !
+ address-family ipv4 unicast
+  redistribute connected
+ exit-address-family
+ !
+ address-family l2vpn evpn
+  advertise ipv4 unicast
+  advertise-pip
+  rd {{ tenant.rd }}
+  route-target import {{ tenant.rt }}
+  route-target export {{ tenant.rt }}
+ exit-address-family
+exit
+!
+{% endfor %}
+router ospf
+ ospf router-id {{ router_id }}
+ network {{ ospf_summary }} area {{ ospf_area }}
+ network {{ loopback_network }} area {{ ospf_area }}
+ network {{ vtep_network }} area {{ ospf_area }}
+exit
+!
+end

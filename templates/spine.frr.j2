@@ -1,0 +1,44 @@
+frr defaults traditional
+hostname {{ hostname }}
+no ipv6 forwarding
+!
+{% for iface in interfaces %}
+interface {{ iface.name }}
+ description {{ iface.description }}
+ ip address {{ iface.address }}
+ ip ospf network point-to-point
+exit
+!
+{% endfor %}
+interface lo
+ ip address {{ loopback }}
+ ip ospf passive
+exit
+!
+router bgp {{ asn }}
+ bgp router-id {{ router_id }}
+ bgp log-neighbor-changes
+ no bgp ebgp-requires-policy
+ no bgp default ipv4-unicast
+ bgp bestpath as-path multipath-relax
+ neighbor OVERLAY peer-group
+ neighbor OVERLAY remote-as internal
+ neighbor OVERLAY update-source lo
+{% for peer in overlay_peers %}
+ neighbor {{ peer.router_id }} peer-group OVERLAY
+ neighbor {{ peer.router_id }} description {{ peer.name }}
+{% endfor %}
+ !
+ address-family l2vpn evpn
+  neighbor OVERLAY activate
+  neighbor OVERLAY route-reflector-client
+ exit-address-family
+exit
+!
+router ospf
+ ospf router-id {{ router_id }}
+ network {{ ospf_summary }} area {{ ospf_area }}
+ network {{ loopback_network }} area {{ ospf_area }}
+exit
+!
+end

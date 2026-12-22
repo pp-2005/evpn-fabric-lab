@@ -1,0 +1,40 @@
+#!/bin/bash
+set -euo pipefail
+
+sysctl -qw net.ipv6.conf.all.disable_ipv6=1 || true
+sysctl -qw net.ipv6.conf.default.disable_ipv6=1 || true
+
+# VTEP loopback used as the VXLAN source address.
+ip link add name lo1 type dummy
+ip link set dev lo1 up
+
+# Tenant VRFs: separate Linux routing tables give L3 isolation.
+{% for tenant in tenants %}
+ip link add {{ tenant.name }} type vrf table {{ tenant.table }}
+ip link set dev {{ tenant.name }} up
+{% endfor %}
+
+# L2VNIs + SVIs. Each service is one tenant VLAN bridged to a host port.
+{% for service in services %}
+ip link add name {{ service.bridge }} type bridge
+ip link add name vni{{ service.vni }} type vxlan id {{ service.vni }} local {{ vtep_ip }} dstport 4789 nolearning
+ip link set dev vni{{ service.vni }} master {{ service.bridge }}
+ip link set dev {{ service.host_port }} master {{ service.bridge }}
+ip link set dev {{ service.bridge }} up
+ip link set dev vni{{ service.vni }} up
+ip link set dev {{ service.host_port }} up
+ip link set dev vni{{ service.vni }} type bridge_slave neigh_suppress on
+ip link set dev {{ service.bridge }} address {{ service.mac }}
+ip link set dev {{ service.bridge }} master {{ service.tenant }}
+{% endfor %}
+
+# One L3VNI per tenant. The shim bridge is required by Linux and binds the
+# VXLAN device to the tenant VRF; FRR derives symmetric IRB from this binding.
+{% for tenant in tenants %}
+ip link add vni{{ tenant.l3_vni }} type vxlan id {{ tenant.l3_vni }} local {{ vtep_ip }} dstport 4789 nolearning
+ip link add br{{ tenant.l3_vni }} type bridge
+ip link set dev vni{{ tenant.l3_vni }} master br{{ tenant.l3_vni }}
+ip link set dev br{{ tenant.l3_vni }} master {{ tenant.name }}
+ip link set dev vni{{ tenant.l3_vni }} up
+ip link set dev br{{ tenant.l3_vni }} up
+{% endfor %}
