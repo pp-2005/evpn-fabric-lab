@@ -2,6 +2,8 @@
 
 **An intent-driven, multi-tenant EVPN/VXLAN spine–leaf fabric on Containerlab + FRRouting.**
 
+![EVPN Fabric Lab topology: spines, leaves, anycast gateways and the LACP dual-homed host](docs/topology.svg)
+
 Milestone 5 is live-verified: **2 spines, 4 leaves, 9 hosts (8 single-homed + 1 dual-homed), 2 isolated tenants**, shared anycast gateways, EVPN all-active multihoming (ESI) with **802.3ad LACP**, OSPF underlay, iBGP EVPN overlay (spines as route reflectors), VXLAN data plane, symmetric IRB, and spine-failure recovery.
 
 ## Topology
@@ -131,7 +133,9 @@ evpnlab/render.py                 deterministic renderer
 evpnlab/cli.py                    render / preflight / deploy / destroy
 tests/                            20 unit tests + 11 live tests
 docs/design.md                    architecture, address plan, VLAN/VNI table, packet walk
+docs/topology.svg                 exported topology diagram (spines, leaves, hosts, LACP, anycast)
 docs/verification.md              actual measured run
+docs/demo.md                      2–3 minute recording script
 ```
 
 ## Design highlights
@@ -143,10 +147,10 @@ docs/verification.md              actual measured run
 - **EVPN multihoming:** leaf1 + leaf3 advertise a shared Ethernet Segment and access bond for dual1; 802.3ad LACP aggregation, active-active forwarding and single-link failure are tested live.
 - **No vendor image/licence needed:** plain FRRouting containers and Alpine hosts.
 
-## Next milestones
+## What remains
 
-1. Diagram export, before/after failure screenshots, short demo video.
-2. GitHub push (not done yet) and repository topics.
+1. Capture before/after failure screenshots and record the 2–3 minute demo video using [docs/demo.md](docs/demo.md).
+2. GitHub push — not done yet; the local repo has no remote, and there is no `evpn-fabric-lab` repo or GitHub login available yet.
 3. Optional next engineering step: a second Ethernet Segment, dual-homed TenantB host, BFD or an external border.
 
 ## Related work
