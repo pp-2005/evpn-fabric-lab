@@ -177,7 +177,7 @@ docs/demo.md                      2–3 minute recording script
 
 1. Capture before/after failure screenshots and record the 2–3 minute demo video using [docs/demo.md](docs/demo.md).
 2. GitHub push — not done yet; the local repo has no remote, and there is no `evpn-fabric-lab` repo or GitHub login available yet.
-3. Optional next engineering step: debug multi-ESI. Two ESIs were trialled and reverted after inconsistent routed forwarding — see [docs/multi-esi-investigation.md](docs/multi-esi-investigation.md); BFD/external border remain other options.
+3. Optional next engineering step: debug routed multi-ESI. A [pure-L2 two-ESI reproducer](experiments/pure-l2-mh/README.md) works; the routed/anycast variant does not. See [docs/multi-esi-investigation.md](docs/multi-esi-investigation.md). BFD/external border remain other options.
 
 ## Related work
 

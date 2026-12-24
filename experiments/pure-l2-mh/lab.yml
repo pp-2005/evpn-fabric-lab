@@ -1,0 +1,55 @@
+name: evpn-mh-l2
+mgmt:
+  network: evpn-mh-l2-mgmt
+  ipv4-subnet: 172.20.50.0/24
+
+topology:
+  nodes:
+    leaf1:
+      kind: linux
+      image: quay.io/frrouting/frr:10.7.1
+      binds:
+        - nodes/leaf1/frr.conf:/etc/frr/frr.conf
+        - nodes/leaf1/daemons:/etc/frr/daemons
+        - nodes/leaf1/vtysh.conf:/etc/frr/vtysh.conf
+        - nodes/leaf1/bootstrap.sh:/config/bootstrap.sh
+      exec:
+        - bash /config/bootstrap.sh
+    leaf2:
+      kind: linux
+      image: quay.io/frrouting/frr:10.7.1
+      binds:
+        - nodes/leaf2/frr.conf:/etc/frr/frr.conf
+        - nodes/leaf2/daemons:/etc/frr/daemons
+        - nodes/leaf2/vtysh.conf:/etc/frr/vtysh.conf
+        - nodes/leaf2/bootstrap.sh:/config/bootstrap.sh
+      exec:
+        - bash /config/bootstrap.sh
+    dual1:
+      kind: linux
+      image: alpine:3.20
+      binds:
+        - nodes/dual1/bootstrap.sh:/config/bootstrap.sh
+      exec:
+        - sh /config/bootstrap.sh
+    dual2:
+      kind: linux
+      image: alpine:3.20
+      binds:
+        - nodes/dual2/bootstrap.sh:/config/bootstrap.sh
+      exec:
+        - sh /config/bootstrap.sh
+    s1:
+      kind: linux
+      image: alpine:3.20
+      binds:
+        - nodes/s1/bootstrap.sh:/config/bootstrap.sh
+      exec:
+        - sh /config/bootstrap.sh
+  links:
+    - endpoints: ["leaf1:eth1", "leaf2:eth1"]
+    - endpoints: ["dual1:eth1", "leaf1:eth2"]
+    - endpoints: ["dual1:eth2", "leaf2:eth2"]
+    - endpoints: ["dual2:eth1", "leaf1:eth3"]
+    - endpoints: ["dual2:eth2", "leaf2:eth3"]
+    - endpoints: ["s1:eth1", "leaf2:eth4"]

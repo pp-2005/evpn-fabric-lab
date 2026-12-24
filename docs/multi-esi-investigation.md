@@ -20,6 +20,12 @@ A second host dual2 (LACP across two leaves, new ESI id 2, sys-mac aa:aa:39:00:0
 
 In every attempt OSPF adjacencies stayed Full, EVPN BGP sessions stayed Established, and both ESIs were reported `state up` with local + remote flags. Only the Linux forwarding path for routed subtraffic became inconsistent. Simple MD5 conflicts were ruled out: ESI ids, sys-macs, LACP system MACs, leaf bonds and host IPs were distinct.
 
+## Pure-L2 isolation result (2026-12-24) — works
+
+A minimal pure-L2 experiment ([experiments/pure-l2-mh](../experiments/pure-l2-mh/README.md)) uses two leaves, two LACP multihomed hosts (two distinct ESIs) and one single-homed host on one L2VNI (VNI 100). It deliberately has **no bridge IP/SVI, no VRF, no L3VNI and no anycast gateway**.
+
+Result: both ESIs up (type LR), both dual hosts have local MAC entries with flag P, and all same-subnet pings pass (dual1↔dual2, dual1↔s1, dual2↔s1). Shutting leaf1:eth2 (dual1 link) or leaf2:eth3 (dual2 link) and restoring it also passed. This isolates the failure to the L3/SVI/anycast-gateway part of the full fabric; the L2 EVPN MH control plane with two ESIs is working.
+
 ## Similar upstream report
 
 FRR issue **#13934** ("FRR EVPN Multihoming MAC-IP sync issue : Neighbor entries never become REACHABLE") describes two Ethernet Segments on the same leaf pair with a shared anycast SVI: neighbor entries get peer-active/local-inactive and never become REACHABLE. The issue was closed stale without a recorded fix. Our flags N (sync-neighs), I (local-inactive), P (peer-active), X (peer-proxy) resemble that state.
