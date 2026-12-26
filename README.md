@@ -1,5 +1,7 @@
 # EVPN Fabric Lab
 
+[![unit-tests](https://github.com/pp-2005/evpn-fabric-lab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pp-2005/evpn-fabric-lab/actions/workflows/ci.yml)
+
 **An intent-driven, multi-tenant EVPN/VXLAN spine–leaf fabric on Containerlab + FRRouting.**
 
 ![EVPN Fabric Lab topology: spines, leaves, anycast gateways and the LACP dual-homed host](docs/topology.svg)
